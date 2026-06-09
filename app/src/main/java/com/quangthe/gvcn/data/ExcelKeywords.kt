@@ -1,0 +1,16 @@
+package com.quangthe.gvcn.data
+
+object ExcelKeywords {
+    val NAME_COMBINED = listOf("họ tên", "họ và tên")
+    val NAME_FIRST = listOf("họ", "họ và đệm", "họ đệm", "họ và tên đệm")
+    val NAME_LAST = listOf("tên")
+    val GRADE_XL = listOf("xl", "xếp loại")
+    val GRADE_SCORE = listOf("kt", "điểm ck", "kiểm tra", "điểm", "điểm gk")
+    val REMARK = listOf("nx", "nhận xét")
+    const val GRADE_T = "T"
+    const val GRADE_H = "H"
+    const val GRADE_C = "C"
+    val GRADE_VALUES = listOf(GRADE_T, GRADE_H, GRADE_C)
+    val SCORE_PRIORITIES = listOf("ck2", "ck1", "ck", "gk2", "gk1")
+    val SKIP_ROW_PATTERNS = Regex("họ|tên|stt|danh sách|lớp|năm học")
+}
