@@ -33,6 +33,32 @@ data class StudentRow(
     val rawCells: List<String> = emptyList()
 )
 
+enum class CellInputType {
+    SCORE, GRADE, REMARK, TEXT, NLPC, REMARK_NLPC
+}
+
+data class ActiveCellState(
+    val rowIndex: Int,
+    val sheetName: String,
+    val colIndex: Int,
+    val currentValue: String,
+    val inputType: CellInputType,
+    val studentName: String = ""
+)
+
+fun detectInputType(col: ColumnHeader, config: SheetConfig?): CellInputType {
+    val t = ExcelUtils.norm(col.text)
+    return when {
+        t.contains("kt") || t.contains("điểm") -> CellInputType.SCORE
+        t.contains("xl") || t.contains("xếp loại") -> CellInputType.GRADE
+        t.contains("nhận xét") || t.contains("nx") -> CellInputType.REMARK
+        t.contains("nlpc") || t.contains("năng lực") -> CellInputType.NLPC
+        col.index == config?.gradeColumnIndex -> CellInputType.GRADE
+        col.index == config?.remarkColumnIndex -> CellInputType.REMARK
+        else -> CellInputType.TEXT
+    }
+}
+
 data class DetectionLog(
     val sheetName: String,
     val headerRow: Int?,

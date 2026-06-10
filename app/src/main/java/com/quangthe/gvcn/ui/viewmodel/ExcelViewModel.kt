@@ -4,6 +4,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.quangthe.gvcn.data.CellInputType
 import com.quangthe.gvcn.data.DetectionLog
 import com.quangthe.gvcn.data.ExcelKeywords
 import com.quangthe.gvcn.data.ExcelRepository
@@ -924,6 +925,92 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
                     if (colIndex == config.remarkColumnIndex) updatedRemark = newValue
                 }
                 row.copy(studentName = updatedName, grade = updatedGrade, remark = updatedRemark, rawCells = updated.toList())
+            }
+        }
+    }
+
+    // === Bulk operations ===
+
+    fun fillColumn(sheetName: String, colIndex: Int, inputType: CellInputType) {
+        val default = when (inputType) {
+            CellInputType.GRADE -> "Đ"
+            CellInputType.SCORE -> "5"
+            else -> return
+        }
+        _tableRows.update { rows ->
+            val config = _sheetMapping.value[sheetName]
+            rows.map { row ->
+                if (row.sheetName != sheetName) return@map row
+                val cells = row.rawCells.toMutableList()
+                val current = cells.getOrElse(colIndex) { "" }
+                if (current.isBlank()) {
+                    while (cells.size <= colIndex) cells.add("")
+                    cells[colIndex] = default
+                }
+                row.copy(rawCells = cells.toList())
+            }
+        }
+    }
+
+    fun pasteColumn(sheetName: String, colIndex: Int, clipboardText: String) {
+        val lines = clipboardText.lines().filter { it.isNotBlank() }
+        if (lines.isEmpty()) return
+        _tableRows.update { rows ->
+            val targetRows = rows.filter { it.sheetName == sheetName }
+            rows.map { row ->
+                if (row.sheetName != sheetName) return@map row
+                val pos = targetRows.indexOfFirst { it.rowIndex == row.rowIndex && it.sheetName == row.sheetName }
+                if (pos < 0 || pos >= lines.size) return@map row
+                val cells = row.rawCells.toMutableList()
+                while (cells.size <= colIndex) cells.add("")
+                cells[colIndex] = lines[pos]
+                row.copy(rawCells = cells.toList())
+            }
+        }
+    }
+
+    fun copyColumnTo(sheetName: String, sourceColIndex: Int, targetColIndices: List<Int>) {
+        _tableRows.update { rows ->
+            rows.map { row ->
+                if (row.sheetName != sheetName) return@map row
+                val sourceValue = row.rawCells.getOrElse(sourceColIndex) { "" }
+                val cells = row.rawCells.toMutableList()
+                targetColIndices.forEach { targetIdx ->
+                    while (cells.size <= targetIdx) cells.add("")
+                    cells[targetIdx] = sourceValue
+                }
+                row.copy(rawCells = cells.toList())
+            }
+        }
+    }
+
+    fun randomizeColumn(sheetName: String, colIndex: Int) {
+        _tableRows.update { rows ->
+            rows.map { row ->
+                if (row.sheetName != sheetName) return@map row
+                val config = _sheetMapping.value[sheetName] ?: return@map row
+                val subject = config.subject
+                if (row.grade.isBlank()) return@map row
+                val bank = _activeRemarks.value[subject]?.get(row.grade)
+                    ?.split("\n")
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                if (bank.isNullOrEmpty()) return@map row
+                val cells = row.rawCells.toMutableList()
+                while (cells.size <= colIndex) cells.add("")
+                cells[colIndex] = bank.random()
+                row.copy(rawCells = cells.toList())
+            }
+        }
+    }
+
+    fun clearColumn(sheetName: String, colIndex: Int) {
+        _tableRows.update { rows ->
+            rows.map { row ->
+                if (row.sheetName != sheetName) return@map row
+                val cells = row.rawCells.toMutableList()
+                if (colIndex < cells.size) cells[colIndex] = ""
+                row.copy(rawCells = cells.toList())
             }
         }
     }
