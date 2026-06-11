@@ -218,8 +218,8 @@ class ExcelParser(private val context: Context) {
                         headerRow = if (headerRowIdx != -1) headerRowIdx + 1 else null,
                         nameCol = if (finalNameColIdx != -1) ExcelUtils.indexToColumnLetter(finalNameColIdx) else if (finalName1ColIdx != -1) "${ExcelUtils.indexToColumnLetter(finalName1ColIdx)}+${ExcelUtils.indexToColumnLetter(finalName2ColIdx)}" else null,
                         nameSpan = detectedNameSpan,
-                        ktCol = if (finalGradeColIdx != -1) ExcelUtils.indexToColumnLetter(finalGradeColIdx) else null,
-                        xlCol = null,
+                        ktCol = if (autoKtColIdx != -1) ExcelUtils.indexToColumnLetter(autoKtColIdx) else null,
+                        xlCol = if (autoXlColIdx != -1) ExcelUtils.indexToColumnLetter(autoXlColIdx) else null,
                         remarkCol = if (finalRemarkColIdx != -1) ExcelUtils.indexToColumnLetter(finalRemarkColIdx) else null,
                         studentCount = 0,
                         rawHeader = rawHeaderContent
@@ -271,13 +271,17 @@ class ExcelParser(private val context: Context) {
                         if (finalGradeColIdx != -1) {
                             val cellVal = ExcelUtils.getCellText(row, finalGradeColIdx, evaluator)
                             scoreVal = cellVal
-                            if (cellVal.uppercase() in ExcelKeywords.GRADE_VALUES) {
-                                grade = cellVal.uppercase()
+                            
+                            // Thử normalize trước (nếu là chữ)
+                            val normGrade = ExcelKeywords.normalizeGrade(cellVal)
+                            if (normGrade.isNotEmpty()) {
+                                grade = normGrade
                             } else {
+                                // Nếu không phải chữ, thử parse số
                                 val score = cellVal.toDoubleOrNull()
                                 if (score != null) {
                                     grade = when {
-                                        score >= 8 -> "T"
+                                        score >= 9 -> "T"
                                         score >= 5 -> "H"
                                         else -> "C"
                                     }

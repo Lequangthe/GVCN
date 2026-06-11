@@ -15,12 +15,13 @@ data class SheetHeaders(
 data class SheetConfig(
     val subject: String,
     val startRow: Int,
-    val startColumnLetter: String = "",
+    val startColumnLetter: String = "", // Cột điểm (KT)
     val remarkColumnLetter: String = "",
     val nameColumnLetter: String = "",
     val name2ColumnLetter: String = "",
     val nameColumnIndex: Int = -1,
-    val gradeColumnIndex: Int = -1,
+    val scoreColumnIndex: Int = -1, // Cột điểm (KT)
+    val gradeColumnIndex: Int = -1, // Cột xếp loại (XL)
     val remarkColumnIndex: Int = -1
 )
 
@@ -49,9 +50,9 @@ data class ActiveCellState(
 fun detectInputType(col: ColumnHeader, config: SheetConfig?): CellInputType {
     val t = ExcelUtils.norm(col.text)
     return when {
-        t.contains("kt") || t.contains("điểm") -> CellInputType.SCORE
-        t.contains("xl") || t.contains("xếp loại") -> CellInputType.GRADE
-        t.contains("nhận xét") || t.contains("nx") -> CellInputType.REMARK
+        ExcelKeywords.GRADE_SCORE.any { t.contains(it) } -> CellInputType.SCORE
+        ExcelKeywords.GRADE_XL.any { t.contains(it) } -> CellInputType.GRADE
+        ExcelKeywords.REMARK.any { t.contains(it) } -> CellInputType.REMARK
         t.contains("nlpc") || t.contains("năng lực") -> CellInputType.NLPC
         col.index == config?.gradeColumnIndex -> CellInputType.GRADE
         col.index == config?.remarkColumnIndex -> CellInputType.REMARK

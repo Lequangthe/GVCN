@@ -11,6 +11,17 @@ object ExcelKeywords {
     const val GRADE_H = "H"
     const val GRADE_C = "C"
     val GRADE_VALUES = listOf(GRADE_T, GRADE_H, GRADE_C)
+
+    fun normalizeGrade(input: String): String {
+        val n = input.trim().uppercase()
+        return when {
+            n == "T" || n.contains("TỐT") || n == "HTT" -> GRADE_T
+            n == "H" || n == "HT" || (n.contains("HOÀN THÀNH") && !n.contains("CHƯA")) -> GRADE_H
+            n == "C" || n == "CHT" || n.contains("CHƯA") -> GRADE_C
+            else -> ""
+        }
+    }
+
     val SCORE_PRIORITIES = listOf("ck2", "ck1", "ck", "gk2", "gk1")
     val SKIP_ROW_PATTERNS = Regex("họ|tên|stt|danh sách|lớp|năm học")
 }

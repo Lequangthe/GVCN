@@ -14,6 +14,7 @@ import com.quangthe.gvcn.data.SheetConfig
 import com.quangthe.gvcn.data.SheetHeaders
 import com.quangthe.gvcn.data.StudentRow
 import com.quangthe.gvcn.data.SubjectDetector
+import com.quangthe.gvcn.data.detectInputType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -737,40 +738,41 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
                 val subject = SubjectDetector.detect(name)
 
                 val startRow = log?.headerRow?.let { it + 1 } ?: 8
+                
+                // Nhận diện cột Score (Điểm) và Grade (Xếp loại)
+                val scoreColIdx = headerInfo?.columns?.firstOrNull { col ->
+                    val nc = ExcelUtils.norm(col.text)
+                    ExcelKeywords.GRADE_SCORE.any { nc.contains(it) }
+                }?.index ?: -1
+                
                 val gradeColIdx = headerInfo?.columns?.firstOrNull { col ->
                     val nc = ExcelUtils.norm(col.text)
-                    nc.contains("điểm") || nc.equals("xl", ignoreCase = true) || nc.equals("kt", ignoreCase = true) || nc.contains("xếp loại")
+                    ExcelKeywords.GRADE_XL.any { nc.contains(it) }
                 }?.index ?: -1
+                
                 val nameColIdx = headerInfo?.columns?.firstOrNull { col ->
                     val raw = col.text.trim().lowercase()
                     raw.contains("họ và tên") || raw.contains("họ tên")
                 }?.index ?: -1
 
-                // ===== LOG DETECT NAME INDEX =====
-                Log.d("DETECT_DEBUG", "=== Sheet: $name ===")
-                Log.d("DETECT_DEBUG", "nameColIdx = $nameColIdx")
-                headerInfo?.columns?.forEach { col ->
-                    val raw = col.text.trim().lowercase()
-                    val matched = raw.contains("họ và tên") || raw.contains("họ tên")
-                    Log.d("DETECT_DEBUG", "  col.index=${col.index} | col.letter=${col.letter} | col.text='${col.text}' | raw='$raw' | matched=$matched")
-                }
-                Log.d("DETECT_DEBUG", "nameColumnLetter = ${ExcelUtils.indexToColumnLetter(nameColIdx)}")
-                // ================================
                 val remarkColIdx = headerInfo?.columns?.firstOrNull { col ->
                     val nc = ExcelUtils.norm(col.text)
                     nc.contains("nhận xét")
                 }?.index ?: -1
-                val startCol = if (gradeColIdx >= 0) ExcelUtils.indexToColumnLetter(gradeColIdx) else (log?.ktCol ?: log?.xlCol ?: (if (listOf("Toán", "Tiếng Việt", "Tiếng Anh", "Khoa học", "LS&ĐL").contains(subject)) "G" else "F"))
+                
+                val scoreCol = if (scoreColIdx >= 0) ExcelUtils.indexToColumnLetter(scoreColIdx) else (log?.ktCol ?: "F")
+                val gradeCol = if (gradeColIdx >= 0) ExcelUtils.indexToColumnLetter(gradeColIdx) else (log?.xlCol ?: "G")
                 val remarkCol = if (remarkColIdx >= 0) ExcelUtils.indexToColumnLetter(remarkColIdx) else (log?.remarkCol ?: "E")
-                val nameCol = if (nameColIdx >= 0) ExcelUtils.indexToColumnLetter(nameColIdx) else (log?.nameCol ?: "B")
+                val nameCol = if (nameColIdx >= 0) ExcelUtils.indexToColumnLetter(nameColIdx) else (log?.nameCol ?: "C")
 
                 SheetConfig(
                     subject = subject,
                     startRow = startRow,
-                    startColumnLetter = startCol,
+                    startColumnLetter = scoreCol, // Cột điểm
                     remarkColumnLetter = remarkCol,
                     nameColumnLetter = nameCol,
                     nameColumnIndex = nameColIdx,
+                    scoreColumnIndex = scoreColIdx,
                     gradeColumnIndex = gradeColIdx,
                     remarkColumnIndex = remarkColIdx
                 )
@@ -915,14 +917,70 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
                 if (row.rowIndex != rowIndex || row.sheetName != sheetName) return@map row
                 val updated = row.rawCells.toMutableList()
                 if (colIndex in updated.indices) updated[colIndex] = newValue
+                
                 val config = _sheetMapping.value[sheetName]
                 var updatedName = row.studentName
                 var updatedGrade = row.grade
                 var updatedRemark = row.remark
+                
                 if (config != null) {
                     if (colIndex == config.nameColumnIndex) updatedName = newValue
                     if (colIndex == config.gradeColumnIndex) updatedGrade = newValue
                     if (colIndex == config.remarkColumnIndex) updatedRemark = newValue
+
+                    // Tự động xếp loại khi nhập điểm (SCORE)
+                    val colHeader = _sheetHeaders.value[sheetName]?.columns?.find { it.index == colIndex }
+                    val isScoreCol = (config.scoreColumnIndex == colIndex) || 
+                                     (colHeader?.let { detectInputType(it, config) == CellInputType.SCORE } ?: false)
+                    
+                    var targetGradeIdx = config.gradeColumnIndex
+                    if (targetGradeIdx < 0) {
+                        targetGradeIdx = _sheetHeaders.value[sheetName]?.columns?.firstOrNull { 
+                             val nc = ExcelUtils.norm(it.text)
+                             ExcelKeywords.GRADE_XL.any { kw -> nc.contains(kw) }
+                        }?.index ?: -1
+                    }
+
+                    if (isScoreCol && targetGradeIdx >= 0 && colIndex != targetGradeIdx) {
+                        val score = newValue.toDoubleOrNull()
+                        if (score != null) {
+                            val autoGrade = when {
+                                score >= 9 -> "T"
+                                score >= 5 -> "H"
+                                else -> "C"
+                            }
+                            while (updated.size <= targetGradeIdx) updated.add("")
+                            updated[targetGradeIdx] = autoGrade
+                            updatedGrade = autoGrade
+                            
+                            // Tự động điền nhận xét nếu cột nhận xét đang trống
+                            var targetRemarkIdx = config.remarkColumnIndex
+                            if (targetRemarkIdx < 0) {
+                                targetRemarkIdx = _sheetHeaders.value[sheetName]?.columns?.firstOrNull { 
+                                     val nc = ExcelUtils.norm(it.text)
+                                     ExcelKeywords.REMARK.any { kw -> nc.contains(kw) }
+                                }?.index ?: -1
+                            }
+
+                            if (targetRemarkIdx >= 0) {
+                                val currentRemark = updated.getOrElse(targetRemarkIdx) { "" }
+                                if (currentRemark.isBlank()) {
+                                    val bankStr = _activeRemarks.value[config.subject]?.get(autoGrade)
+                                    if (!bankStr.isNullOrBlank()) {
+                                        val options = bankStr.split("\n")
+                                            .map { it.trim() }
+                                            .filter { it.isNotEmpty() }
+                                        if (options.isNotEmpty()) {
+                                            val randomRemark = options.random()
+                                            while (updated.size <= targetRemarkIdx) updated.add("")
+                                            updated[targetRemarkIdx] = randomRemark
+                                            updatedRemark = randomRemark
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 row.copy(studentName = updatedName, grade = updatedGrade, remark = updatedRemark, rawCells = updated.toList())
             }
@@ -931,9 +989,10 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
 
     // === Bulk operations ===
 
-    fun fillColumn(sheetName: String, colIndex: Int, inputType: CellInputType) {
-        val default = when (inputType) {
-            CellInputType.GRADE -> "Đ"
+    fun fillColumn(sheetName: String, colIndex: Int, inputType: CellInputType, fillValue: String? = null) {
+        val default = fillValue ?: when (inputType) {
+            CellInputType.GRADE -> "H"
+            CellInputType.NLPC -> "Đ"
             CellInputType.SCORE -> "5"
             else -> return
         }
@@ -947,7 +1006,11 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
                     while (cells.size <= colIndex) cells.add("")
                     cells[colIndex] = default
                 }
-                row.copy(rawCells = cells.toList())
+                
+                var updatedGrade = row.grade
+                if (config?.gradeColumnIndex == colIndex) updatedGrade = cells[colIndex]
+                
+                row.copy(grade = updatedGrade, rawCells = cells.toList())
             }
         }
     }
@@ -964,7 +1027,14 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
                 val cells = row.rawCells.toMutableList()
                 while (cells.size <= colIndex) cells.add("")
                 cells[colIndex] = lines[pos]
-                row.copy(rawCells = cells.toList())
+                
+                val config = _sheetMapping.value[sheetName]
+                var updatedGrade = row.grade
+                var updatedRemark = row.remark
+                if (config?.gradeColumnIndex == colIndex) updatedGrade = cells[colIndex]
+                if (config?.remarkColumnIndex == colIndex) updatedRemark = cells[colIndex]
+                
+                row.copy(grade = updatedGrade, remark = updatedRemark, rawCells = cells.toList())
             }
         }
     }
@@ -979,27 +1049,51 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
                     while (cells.size <= targetIdx) cells.add("")
                     cells[targetIdx] = sourceValue
                 }
-                row.copy(rawCells = cells.toList())
+                
+                val config = _sheetMapping.value[sheetName]
+                var updatedGrade = row.grade
+                var updatedRemark = row.remark
+                if (targetColIndices.contains(config?.gradeColumnIndex)) updatedGrade = sourceValue
+                if (targetColIndices.contains(config?.remarkColumnIndex)) updatedRemark = sourceValue
+                
+                row.copy(grade = updatedGrade, remark = updatedRemark, rawCells = cells.toList())
             }
         }
     }
 
     fun randomizeColumn(sheetName: String, colIndex: Int) {
+        val tag = "RandomizeColumn"
         _tableRows.update { rows ->
             rows.map { row ->
                 if (row.sheetName != sheetName) return@map row
                 val config = _sheetMapping.value[sheetName] ?: return@map row
                 val subject = config.subject
-                if (row.grade.isBlank()) return@map row
-                val bank = _activeRemarks.value[subject]?.get(row.grade)
+                val grade = row.grade
+                if (grade.isBlank()) {
+                    Log.d(tag, "Row ${row.rowIndex} - Grade empty, skip")
+                    return@map row
+                }
+                Log.d(tag, "Row ${row.rowIndex} - Grade: $grade, Subject: $subject")
+                val bank = _activeRemarks.value[subject]?.get(grade)
                     ?.split("\n")
                     ?.map { it.trim() }
                     ?.filter { it.isNotEmpty() }
-                if (bank.isNullOrEmpty()) return@map row
+                Log.d(tag, "Remark list for grade '$grade': $bank")
+                if (bank.isNullOrEmpty()) {
+                    Log.w(tag, "No remark found for grade '$grade' in subject '$subject'")
+                    return@map row
+                }
                 val cells = row.rawCells.toMutableList()
                 while (cells.size <= colIndex) cells.add("")
-                cells[colIndex] = bank.random()
-                row.copy(rawCells = cells.toList())
+                val newValue = bank.random()
+                cells[colIndex] = newValue
+                
+                var updatedRemark = row.remark
+                var updatedGrade = row.grade
+                if (colIndex == config.remarkColumnIndex) updatedRemark = newValue
+                if (colIndex == config.gradeColumnIndex) updatedGrade = newValue
+                
+                row.copy(remark = updatedRemark, grade = updatedGrade, rawCells = cells.toList())
             }
         }
     }
@@ -1010,7 +1104,14 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
                 if (row.sheetName != sheetName) return@map row
                 val cells = row.rawCells.toMutableList()
                 if (colIndex < cells.size) cells[colIndex] = ""
-                row.copy(rawCells = cells.toList())
+                
+                val config = _sheetMapping.value[sheetName]
+                var updatedGrade = row.grade
+                var updatedRemark = row.remark
+                if (config?.gradeColumnIndex == colIndex) updatedGrade = ""
+                if (config?.remarkColumnIndex == colIndex) updatedRemark = ""
+                
+                row.copy(grade = updatedGrade, remark = updatedRemark, rawCells = cells.toList())
             }
         }
     }
@@ -1077,6 +1178,8 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
                 }
             }
 
+            Log.d("DEBUG", "=== GỌI processExcelFile ===")
+            Log.d("DEBUG", "sheetConfigs: $_sheetMapping.value")
             val result = repository.processExcelFile(
                 inputUri, 
                 outputUri, 

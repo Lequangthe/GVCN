@@ -4,18 +4,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -50,16 +51,24 @@ private fun groupByInitial(studentNames: List<String>): Map<Char, List<String>> 
 // JumpRow — dùng chung cho cả 4 bàn phím
 // ─────────────────────────────────────────────────────────────────────────────
 
+private data class LongPressPopupState(
+    val names: List<String>,
+    val startOffsetY: Float,
+    val cumulativeDragY: Float = 0f,
+    val selectedIndex: Int = 0
+)
+
 /**
  * Hàng chữ cái nhảy nhanh.
  *
  * - Nhấn 1 lần  → gọi [onJump] với tên học sinh đầu tiên có chữ đó
  *   (caller chịu trách nhiệm scroll đến đúng hàng + giữ cột hiện tại).
- * - Nhấn giữ   → hiện dialog danh sách tên bắt đầu bằng chữ đó để chọn cụ thể.
+ * - Nhấn giữ + rê  → popup chọn tên cụ thể, rê ngón tay để chọn, buông là xong.
  *
  * @param studentNames  Danh sách họ tên đầy đủ của học sinh.
  * @param onJump        Callback trả về tên đầy đủ được chọn.
  */
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun JumpRow(
@@ -69,86 +78,100 @@ fun JumpRow(
 ) {
     val grouped = remember(studentNames) { groupByInitial(studentNames) }
 
-    // Trạng thái dialog long-press
-    var dialogInitial by remember { mutableStateOf<Char?>(null) }
+    var popupState by remember { mutableStateOf<LongPressPopupState?>(null) }
 
-    // Dialog chọn tên cụ thể
-    dialogInitial?.let { initial ->
-        val names = grouped[initial].orEmpty()
-        AlertDialog(
-            onDismissRequest = { dialogInitial = null },
-            title = {
-                Text(
-                    text = "Chữ \"$initial\"",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-            },
-            text = {
-                LazyColumn {
-                    itemsIndexed(names) { _, name ->
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            grouped.forEach { (initial, names) ->
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .combinedClickable(
+                            onClick = {
+                                names.firstOrNull()?.let { onJump(it) }
+                            }
+                        )
+                        .pointerInput(Unit) {
+                            val itemHeightPx = 36.dp.toPx()
+
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { startOffset ->
+                                    popupState = LongPressPopupState(
+                                        names = names,
+                                        startOffsetY = startOffset.y
+                                    )
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    popupState?.let { state ->
+                                        val newCumulativeY = state.cumulativeDragY + dragAmount.y
+                                        val totalY = state.startOffsetY + newCumulativeY
+                                        val index = (totalY / itemHeightPx).toInt()
+                                            .coerceIn(0, state.names.lastIndex)
+                                        popupState = state.copy(
+                                            cumulativeDragY = newCumulativeY,
+                                            selectedIndex = index
+                                        )
+                                    }
+                                },
+                                onDragEnd = {
+                                    popupState?.let { state ->
+                                        state.names.getOrNull(state.selectedIndex)?.let { onJump(it) }
+                                    }
+                                    popupState = null
+                                },
+                                onDragCancel = { popupState = null }
+                            )
+                        }
+                        .border(
+                            width = 1.dp,
+                            color = Color(0xFF388E3C),
+                            shape = RoundedCornerShape(4.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = initial.toString(),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF388E3C)
+                    )
+                }
+            }
+        }
+
+        popupState?.let { state ->
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(8.dp),
+                shadowElevation = 4.dp,
+                color = Color.White
+            ) {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    state.names.forEachIndexed { index, name ->
+                        val isSelected = index == state.selectedIndex
                         Text(
                             text = name,
-                            fontSize = 15.sp,
+                            fontSize = 14.sp,
+                            maxLines = 1,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    onJump(name)
-                                    dialogInitial = null
-                                }
-                                .padding(vertical = 10.dp, horizontal = 4.dp),
-                            color = Color(0xFF212121)
+                                .background(
+                                    if (isSelected) Color(0xFFE8F5E9)
+                                    else Color.Transparent
+                                )
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            color = if (isSelected) Color(0xFF2E7D32) else Color(0xFF212121),
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                         )
-                        if (names.indexOf(name) < names.lastIndex) {
-                            HorizontalDivider(thickness = 0.5.dp, color = Color(0xFFEEEEEE))
-                        }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { dialogInitial = null }) {
-                    Text("Đóng")
-                }
-            },
-            shape = RoundedCornerShape(12.dp)
-        )
-    }
-
-    Row(
-        modifier = modifier
-            .horizontalScroll(rememberScrollState())
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        grouped.forEach { (initial, names) ->
-            Box(
-                modifier = Modifier
-                    .height(32.dp)
-                    .combinedClickable(
-                        onClick = {
-                            // Nhấn nhanh → nhảy đến tên đầu tiên của nhóm
-                            names.firstOrNull()?.let { onJump(it) }
-                        },
-                        onLongClick = {
-                            // Giữ → mở dialog chọn tên
-                            dialogInitial = initial
-                        }
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = Color(0xFF388E3C),
-                        shape = RoundedCornerShape(4.dp)
-                    )
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = initial.toString(),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF388E3C)
-                )
             }
         }
     }
@@ -160,6 +183,8 @@ fun JumpRow(
 
 @Composable
 fun BulkOpsRow(
+    fillLabel: String = "Điền cột",
+    showRandom: Boolean = true,
     onFillColumn: () -> Unit,
     onPasteColumn: () -> Unit,
     onCopyColumn: () -> Unit,
@@ -167,54 +192,46 @@ fun BulkOpsRow(
     onRandomizeColumn: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(modifier) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Button(
-                onClick = onFillColumn,
-                modifier = Modifier.weight(1f).height(40.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
-                shape = RoundedCornerShape(8.dp)
-            ) { Text("Điền cột", fontSize = 11.sp, color = Color.White) }
-            Button(
-                onClick = onPasteColumn,
-                modifier = Modifier.weight(1f).height(40.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
-                shape = RoundedCornerShape(8.dp)
-            ) { Text("Dán cột", fontSize = 11.sp, color = Color.White) }
-        }
-        Spacer(Modifier.height(4.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Button(
-                onClick = onCopyColumn,
-                modifier = Modifier.weight(1f).height(40.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
-                shape = RoundedCornerShape(8.dp)
-            ) { Text("Sao chép cột", fontSize = 11.sp, color = Color.White) }
-            Button(
-                onClick = onClearColumn,
-                modifier = Modifier.weight(1f).height(40.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE65100)),
-                shape = RoundedCornerShape(8.dp)
-            ) { Text("Xoá cột", fontSize = 11.sp, color = Color.White) }
-        }
-        Spacer(Modifier.height(4.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Button(
+            onClick = onFillColumn,
+            modifier = Modifier.weight(1.2f).height(36.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
+            shape = RoundedCornerShape(6.dp),
+            contentPadding = PaddingValues(0.dp)
+        ) { Text(fillLabel, fontSize = 11.sp, color = Color.White) }
+        Button(
+            onClick = onPasteColumn,
+            modifier = Modifier.weight(1f).height(36.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
+            shape = RoundedCornerShape(6.dp),
+            contentPadding = PaddingValues(0.dp)
+        ) { Text("Dán", fontSize = 11.sp, color = Color.White) }
+        Button(
+            onClick = onCopyColumn,
+            modifier = Modifier.weight(1f).height(36.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
+            shape = RoundedCornerShape(6.dp),
+            contentPadding = PaddingValues(0.dp)
+        ) { Text("Chép", fontSize = 11.sp, color = Color.White) }
+        Button(
+            onClick = onClearColumn,
+            modifier = Modifier.weight(1f).height(36.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE65100)),
+            shape = RoundedCornerShape(6.dp),
+            contentPadding = PaddingValues(0.dp)
+        ) { Text("Xoá", fontSize = 11.sp, color = Color.White) }
+        if (showRandom) {
             Button(
                 onClick = onRandomizeColumn,
-                modifier = Modifier.weight(1f).height(40.dp),
+                modifier = Modifier.weight(1f).height(36.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
-                shape = RoundedCornerShape(8.dp)
-            ) { Text("Random cột", fontSize = 11.sp, color = Color.White) }
-            Spacer(Modifier.weight(1f))
+                shape = RoundedCornerShape(6.dp),
+                contentPadding = PaddingValues(0.dp)
+            ) { Text("Rnd", fontSize = 11.sp, color = Color.White) }
         }
     }
 }
@@ -226,16 +243,17 @@ fun BulkOpsRow(
 @Composable
 fun ScoreKeyboard(
     current: String,
+    info: String,
     studentNames: List<String>,
     onJump: (String) -> Unit,
     onValue: (String) -> Unit
 ) {
-    var input by remember { mutableStateOf(current) }
+    var input by remember(current) { mutableStateOf(current) }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Jump row
@@ -247,13 +265,27 @@ fun ScoreKeyboard(
                 .padding(bottom = 8.dp)
         )
 
-        Text(
-            text = if (input.isEmpty()) "Nhập điểm" else input,
-            fontSize = 32.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (input.isEmpty()) Color.LightGray else Color(0xFF388E3C),
-            modifier = Modifier.padding(bottom = 16.dp)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = info,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFF388E3C),
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = input.ifEmpty { "—" },
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (input.isEmpty()) Color.LightGray else Color(0xFF388E3C)
+            )
+        }
 
         val rows = listOf(
             listOf("1", "2", "3", "4", "5"),
@@ -269,15 +301,16 @@ fun ScoreKeyboard(
                         onClick = { onValue(num) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(56.dp),
+                            .height(48.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
-                        shape = RoundedCornerShape(8.dp)
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(0.dp)
                     ) {
-                        Text(num, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text(num, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
         }
 
         Row(
@@ -286,18 +319,11 @@ fun ScoreKeyboard(
         ) {
             Button(
                 onClick = { onValue("") },
-                modifier = Modifier.weight(1f).height(56.dp),
+                modifier = Modifier.weight(1f).height(48.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFBDBDBD)),
                 shape = RoundedCornerShape(8.dp)
             ) {
                 Text("Xoá", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            }
-            OutlinedButton(
-                onClick = { onValue((input.toDoubleOrNull()?.plus(0.5))?.toString() ?: "") },
-                modifier = Modifier.weight(1f).height(56.dp),
-                shape = RoundedCornerShape(8.dp)
-            ) {
-                Text(".5", fontSize = 18.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -321,7 +347,7 @@ fun GradeKeyboard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Jump row
@@ -333,36 +359,29 @@ fun GradeKeyboard(
                 .padding(bottom = 8.dp)
         )
 
-        // Xếp loại buttons
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             GradeButton("T", "Tốt",    Color(0xFF2E7D32), Modifier.weight(1f), onValue)
             GradeButton("H", "Hoàn thành", Color(0xFF1565C0), Modifier.weight(1f), onValue)
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
             GradeButton("C", "Cần CG", Color(0xFFE65100), Modifier.weight(1f), onValue)
             Button(
                 onClick = { onValue("") },
-                modifier = Modifier.weight(1f).height(56.dp),
+                modifier = Modifier.weight(1f).height(44.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFBDBDBD)),
-                shape = RoundedCornerShape(8.dp)
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(0.dp)
             ) {
                 Text("Xoá", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
             }
         }
 
-        Spacer(Modifier.height(12.dp))
-
-        HorizontalDivider(thickness = 1.dp, color = Color(0xFFE0E0E0))
-
         Spacer(Modifier.height(8.dp))
+
         BulkOpsRow(
+            fillLabel         = "Điền H",
+            showRandom        = false,
             onFillColumn      = onFillColumn,
             onPasteColumn     = onPasteColumn,
             onCopyColumn      = onCopyColumn,
@@ -391,7 +410,7 @@ fun NLPCKeyboard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         JumpRow(
@@ -406,28 +425,23 @@ fun NLPCKeyboard(
         ) {
             GradeButton("T", "Tốt",    Color(0xFF2E7D32), Modifier.weight(1f), onValue)
             GradeButton("Đ", "Đạt",    Color(0xFF1565C0), Modifier.weight(1f), onValue)
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
             GradeButton("C", "Cần CG", Color(0xFFE65100), Modifier.weight(1f), onValue)
             Button(
                 onClick = { onValue("") },
-                modifier = Modifier.weight(1f).height(56.dp),
+                modifier = Modifier.weight(1f).height(44.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFBDBDBD)),
-                shape = RoundedCornerShape(8.dp)
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(0.dp)
             ) {
                 Text("Xoá", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
             }
         }
 
-        Spacer(Modifier.height(12.dp))
-        HorizontalDivider(thickness = 1.dp, color = Color(0xFFE0E0E0))
         Spacer(Modifier.height(8.dp))
 
         BulkOpsRow(
+            fillLabel         = "Điền Đ",
+            showRandom        = false,
             onFillColumn      = onFillColumn,
             onPasteColumn     = onPasteColumn,
             onCopyColumn      = onCopyColumn,
@@ -452,11 +466,12 @@ private fun GradeButton(
 ) {
     Button(
         onClick = { onValue(code) },
-        modifier = modifier.height(56.dp),
+        modifier = modifier.height(44.dp),
         colors = ButtonDefaults.buttonColors(containerColor = color),
-        shape = RoundedCornerShape(8.dp)
+        shape = RoundedCornerShape(8.dp),
+        contentPadding = PaddingValues(0.dp)
     ) {
-        Text("$code — $label", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text(code, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
     }
 }
 
@@ -507,13 +522,14 @@ private fun PickerButton(
 ) {
     Button(
         onClick = { onSelect(type) },
-        modifier = modifier.height(52.dp),
+        modifier = modifier.height(48.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (type == suggested) Color(0xFF388E3C) else Color(0xFF9E9E9E)
         ),
-        shape = RoundedCornerShape(8.dp)
+        shape = RoundedCornerShape(8.dp),
+        contentPadding = PaddingValues(0.dp)
     ) {
-        Text(label, fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
+        Text(label, fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
     }
 }
 
@@ -535,20 +551,27 @@ fun RemarkKeyboard(
     studentNames: List<String>,
     onJump: (String) -> Unit,
     onValue: (String) -> Unit,
+    onFillColumn: () -> Unit,
+    onPasteColumn: () -> Unit,
+    onCopyColumn: () -> Unit,
+    onClearColumn: () -> Unit,
+    onRandomizeColumn: () -> Unit,
     nlpcOnly: Boolean = false
 ) {
-    var input by remember { mutableStateOf(current) }
+    var input by remember(current) { mutableStateOf(current) }
 
-    val subject = config?.subject
+    val subject = config?.subject ?: category
 
     val subjectOptions = remember(grade, subject, activeRemarks) {
         if (nlpcOnly) emptyList()
-        else subject?.let { s ->
-            activeRemarks[s]?.get(grade)
+        else {
+            val fromSubject = activeRemarks[subject]?.get(grade)
+            val fromCategory = if (subject != category) activeRemarks[category]?.get(grade) else null
+            (fromSubject ?: fromCategory)
                 ?.split("\n")
                 ?.map { it.trim() }
-                ?.filter { it.isNotEmpty() }
-        } ?: emptyList()
+                ?.filter { it.isNotEmpty() } ?: emptyList()
+        }
     }
 
     val nlpcOptions = remember(grade, activeRemarks) {
@@ -567,7 +590,7 @@ fun RemarkKeyboard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
         JumpRow(
             studentNames = studentNames,
@@ -575,12 +598,24 @@ fun RemarkKeyboard(
             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
         )
 
-        Text(
-            text = if (nlpcOnly) "NLPC — " else "$subject — ",
-            fontWeight = FontWeight.Bold,
-            fontSize = 13.sp,
-            color = Color(0xFF388E3C)
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val label = if (nlpcOnly) "NLPC" else subject
+            Text(
+                text = if (grade.isNotEmpty()) "$label ($grade)" else label,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                color = Color(0xFF388E3C),
+                modifier = Modifier.weight(1f)
+            )
+            if (allOptions.isNotEmpty()) {
+                TextButton(
+                    onClick = { input = allOptions.random() },
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Text("🎲 Random", fontSize = 12.sp, color = Color(0xFF1565C0))
+                }
+            }
+        }
 
         BasicTextField(
             value = input,
@@ -588,7 +623,7 @@ fun RemarkKeyboard(
             modifier = Modifier
                 .fillMaxWidth()
                 .border(1.dp, Color(0xFF388E3C), RoundedCornerShape(8.dp))
-                .padding(12.dp),
+                .padding(8.dp),
             textStyle = TextStyle(fontSize = 14.sp),
             singleLine = false,
             maxLines = 3,
@@ -607,68 +642,60 @@ fun RemarkKeyboard(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Button(
+                onClick = { onValue(input) },
+                modifier = Modifier.weight(1.5f).height(40.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
+                shape = RoundedCornerShape(8.dp)
+            ) { Text("Xong", fontWeight = FontWeight.Bold, color = Color.White) }
+            Button(
                 onClick = { onValue("") },
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFBDBDBD))
+                modifier = Modifier.weight(1f).height(40.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFBDBDBD)),
+                shape = RoundedCornerShape(8.dp)
             ) { Text("Xoá", fontWeight = FontWeight.Bold, color = Color.White) }
-            if (allOptions.isNotEmpty()) {
-                Button(
-                    onClick = { input = allOptions.random() },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C))
-                ) { Text("Random", fontWeight = FontWeight.Bold) }
-            }
-            Spacer(Modifier.height(4.dp))
         }
 
         Spacer(Modifier.height(8.dp))
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Button(
-                onClick = { onValue(input) },
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C))
-            ) { Text("Xong", fontWeight = FontWeight.Bold, color = Color.White) }
-        }
+        BulkOpsRow(
+            fillLabel = "Điền mẫu",
+            showRandom = true,
+            onFillColumn = onFillColumn,
+            onPasteColumn = onPasteColumn,
+            onCopyColumn = onCopyColumn,
+            onClearColumn = onClearColumn,
+            onRandomizeColumn = onRandomizeColumn,
+            modifier = Modifier.fillMaxWidth()
+        )
 
-        if (subjectOptions.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text("Gợi ý từ $subject ($grade):", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Color.DarkGray)
-            Spacer(Modifier.height(4.dp))
-            LazyColumn(modifier = Modifier.height(100.dp)) {
-                itemsIndexed(subjectOptions) { _, remark ->
+        Spacer(Modifier.height(8.dp))
+
+        val scrollState = rememberScrollState()
+        Column(modifier = Modifier.heightIn(max = 200.dp).verticalScroll(scrollState)) {
+            if (subjectOptions.isNotEmpty()) {
+                Text("Gợi ý $subject:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.Gray)
+                subjectOptions.forEach { remark ->
                     Text("• $remark", fontSize = 12.sp,
                         modifier = Modifier.fillMaxWidth().clickable { input = remark }.padding(vertical = 4.dp),
-                        color = Color(0xFF555555))
+                        color = Color(0xFF444444))
                 }
+                Spacer(Modifier.height(8.dp))
             }
-        }
-
-        if (nlpcOptions.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text("Gợi ý từ NLPC ($grade):", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Color.DarkGray)
-            Spacer(Modifier.height(4.dp))
-            LazyColumn(modifier = Modifier.height(100.dp)) {
-                itemsIndexed(nlpcOptions) { _, remark ->
+            if (nlpcOptions.isNotEmpty()) {
+                Text("Gợi ý NLPC:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.Gray)
+                nlpcOptions.forEach { remark ->
                     Text("• $remark", fontSize = 12.sp,
                         modifier = Modifier.fillMaxWidth().clickable { input = remark }.padding(vertical = 4.dp),
-                        color = Color(0xFF555555))
+                        color = Color(0xFF444444))
                 }
+                Spacer(Modifier.height(8.dp))
             }
-        }
-
-        if (libraryOptions.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text("Gợi ý từ thư viện ($category):", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Color.DarkGray)
-            Spacer(Modifier.height(4.dp))
-            LazyColumn(modifier = Modifier.height(100.dp)) {
-                itemsIndexed(libraryOptions) { _, comment ->
+            if (libraryOptions.isNotEmpty()) {
+                Text("Thư viện ($category):", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.Gray)
+                libraryOptions.forEach { comment ->
                     Text("• $comment", fontSize = 12.sp,
                         modifier = Modifier.fillMaxWidth().clickable { input = comment }.padding(vertical = 4.dp),
-                        color = Color(0xFF555555))
+                        color = Color(0xFF444444))
                 }
             }
         }

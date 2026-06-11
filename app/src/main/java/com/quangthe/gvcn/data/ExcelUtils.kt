@@ -6,6 +6,7 @@ import org.apache.poi.ss.usermodel.FormulaEvaluator
 object ExcelUtils {
 
     fun norm(s: String): String = s.trim().lowercase()
+        .replace("_", " ")
         .replace(Regex("[\\n\\r\\t]+"), " ")
         .replace(Regex("\\s+"), " ")
 

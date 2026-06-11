@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -125,6 +126,7 @@ fun PreviewScreen(
     var isNlpcRemark by remember { mutableStateOf(false) }
     val lazyListState = rememberLazyListState()
     val clipboardManager = LocalClipboardManager.current
+    val density = LocalDensity.current
 
     val scope = rememberCoroutineScope()
 
@@ -144,24 +146,20 @@ fun PreviewScreen(
 
     val studentNames = remember(filteredRows) { filteredRows.map { it.studentName } }
 
-    fun onCellTap(row: StudentRow, col: ColumnHeader) {
-        val inputType = detectInputType(col, config)
-        if (inputType in listOf(CellInputType.REMARK, CellInputType.NLPC) && row.grade.isEmpty()) {
-            val gradeColIdx = config?.gradeColumnIndex
-            if (gradeColIdx != null && gradeColIdx >= 0) {
-                pendingRemarkAfterGrade = inputType
-                activeCell = ActiveCellState(
-                    rowIndex = row.rowIndex,
-                    sheetName = row.sheetName,
-                    colIndex = gradeColIdx,
-                    currentValue = row.rawCells.getOrElse(gradeColIdx) { "" },
-                    inputType = CellInputType.GRADE,
-                    studentName = row.studentName
-                )
-                selectedKeyboardType = CellInputType.GRADE
-                return
+    LaunchedEffect(activeCell) {
+        activeCell?.let { cell ->
+            val index = filteredRows.indexOfFirst { it.rowIndex == cell.rowIndex && it.sheetName == cell.sheetName }
+            if (index >= 0) {
+                // Cuộn học sinh được chọn đến vị trí cách mép trên một khoảng (khoảng 200dp) 
+                // để không bị che bởi bàn phím/bottom sheet và dễ quan sát context
+                val offsetPx = with(density) { (-200).dp.roundToPx() }
+                lazyListState.animateScrollToItem(index, scrollOffset = offsetPx)
             }
         }
+    }
+
+    fun onCellTap(row: StudentRow, col: ColumnHeader) {
+        val inputType = detectInputType(col, config)
         activeCell = ActiveCellState(
             rowIndex = row.rowIndex,
             sheetName = row.sheetName,
@@ -170,7 +168,17 @@ fun PreviewScreen(
             inputType = inputType,
             studentName = row.studentName
         )
-        selectedKeyboardType = null
+        if (inputType == CellInputType.REMARK) {
+            isNlpcRemark = false
+            showRemarkSheet = true
+            selectedKeyboardType = null
+        } else if (inputType == CellInputType.REMARK_NLPC) {
+            isNlpcRemark = true
+            showRemarkSheet = true
+            selectedKeyboardType = null
+        } else {
+            selectedKeyboardType = null
+        }
         pendingRemarkAfterGrade = null
     }
 
@@ -425,7 +433,11 @@ fun PreviewScreen(
             )
 
             // --- Table body ---
-            LazyColumn(state = lazyListState, modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = lazyListState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 400.dp)
+            ) {
                 itemsIndexed(
                     items = filteredRows,
                     key = { index, row -> "${row.sheetName}_${row.rowIndex}_$index" }
@@ -525,7 +537,7 @@ fun advanceToNextRow(cell: ActiveCellState) {
 }
 
 // === Tier 1: Picker + Jump + Bulk ===
-if (activeCell != null && selectedKeyboardType == null) {
+if (activeCell != null && selectedKeyboardType == null && !showRemarkSheet) {
     val cell = activeCell!!
     val colLabel = columns.find { it.index == cell.colIndex }?.let { "${it.letter}: ${it.text}" } ?: "Cột ${cell.colIndex}"
     val headerCol = columns.find { it.index == cell.colIndex }
@@ -545,7 +557,19 @@ if (activeCell != null && selectedKeyboardType == null) {
 
             KeyboardPickerGrid(
                 suggested = suggested,
-                onSelect = { selectedKeyboardType = it }
+                onSelect = { 
+                    if (it == CellInputType.REMARK) {
+                        isNlpcRemark = false
+                        showRemarkSheet = true
+                        selectedKeyboardType = null
+                    } else if (it == CellInputType.REMARK_NLPC) {
+                        isNlpcRemark = true
+                        showRemarkSheet = true
+                        selectedKeyboardType = null
+                    } else {
+                        selectedKeyboardType = it
+                    }
+                }
             )
         }
     }
@@ -557,11 +581,9 @@ if (activeCell != null && selectedKeyboardType != null) {
     val colLabel = columns.find { it.index == cell.colIndex }?.let { "${it.letter}: ${it.text}" } ?: "Cột ${cell.colIndex}"
     ModalBottomSheet(
         onDismissRequest = {
+            activeCell = null
             selectedKeyboardType = null
-            if (pendingRemarkAfterGrade != null) {
-                pendingRemarkAfterGrade = null
-                activeCell = null
-            }
+            pendingRemarkAfterGrade = null
         },
         containerColor = Color.White
     ) {
@@ -571,26 +593,31 @@ if (activeCell != null && selectedKeyboardType != null) {
                 .navigationBarsPadding()
         ) {
             TextButton(onClick = {
-                selectedKeyboardType = null
                 if (pendingRemarkAfterGrade != null) {
                     pendingRemarkAfterGrade = null
                     activeCell = null
+                    selectedKeyboardType = null
+                } else {
+                    selectedKeyboardType = null
                 }
             }) {
                 Text("← Đổi bàn phím", color = Color(0xFF388E3C), fontWeight = FontWeight.SemiBold)
             }
 
-            Text(
-                "${cell.studentName.ifEmpty { "HS" }} — $colLabel",
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                color = Color(0xFF388E3C)
-            )
+            if (selectedKeyboardType != CellInputType.SCORE) {
+                Text(
+                    "${cell.studentName.ifEmpty { "HS" }} — $colLabel",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    color = Color(0xFF388E3C)
+                )
+            }
 
             when (selectedKeyboardType) {
                 CellInputType.SCORE -> ScoreKeyboard(
                     current = cell.currentValue,
+                    info = "${cell.studentName.ifEmpty { "HS" }} — $colLabel",
                     studentNames = studentNames,
                     onJump = { name ->
                         val idx = filteredRows.indexOfFirst { it.studentName == name }
@@ -602,7 +629,6 @@ if (activeCell != null && selectedKeyboardType != null) {
                                 currentValue = newRow.rawCells.getOrElse(cell.colIndex) { "" },
                                 inputType = cell.inputType, studentName = newRow.studentName
                             )
-                            scope.launch { lazyListState.animateScrollToItem(idx) }
                         }
                     },
                     onValue = { v ->
@@ -632,7 +658,6 @@ if (activeCell != null && selectedKeyboardType != null) {
                                     currentValue = newRow.rawCells.getOrElse(cell.colIndex) { "" },
                                     inputType = cell.inputType, studentName = newRow.studentName
                                 )
-                                scope.launch { lazyListState.animateScrollToItem(idx) }
                             }
                         },
                         onValue = { v ->
@@ -661,7 +686,7 @@ if (activeCell != null && selectedKeyboardType != null) {
                                 advanceToNextRow(cell)
                             }
                         },
-                        onFillColumn = { viewModel.fillColumn(cell.sheetName, cell.colIndex, CellInputType.GRADE) },
+                        onFillColumn = { viewModel.fillColumn(cell.sheetName, cell.colIndex, CellInputType.GRADE, "H") },
                         onPasteColumn = {
                             val clip = clipboardManager.getText()?.text ?: ""
                             if (clip.isNotBlank()) viewModel.pasteColumn(cell.sheetName, cell.colIndex, clip)
@@ -676,42 +701,10 @@ if (activeCell != null && selectedKeyboardType != null) {
                     )
                 }
                 CellInputType.REMARK -> {
-                    Button(
-                        onClick = { isNlpcRemark = false; showRemarkSheet = true },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
-                        shape = RoundedCornerShape(8.dp)
-                    ) { Text("Mở nhận xét", color = Color.White, fontWeight = FontWeight.Bold) }
-                    Spacer(Modifier.height(8.dp))
-                    Button(
-                        onClick = {
-                            viewModel.updateRowCellValue(cell.rowIndex, cell.sheetName, cell.colIndex, "")
-                            advanceToNextRow(cell)
-                        },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFBDBDBD)),
-                        shape = RoundedCornerShape(8.dp)
-                    ) { Text("Xoá", color = Color.White, fontWeight = FontWeight.Bold) }
-                    Spacer(Modifier.height(16.dp))
+                    // Trống vì đã mở trực tiếp showRemarkSheet
                 }
                 CellInputType.REMARK_NLPC -> {
-                    Button(
-                        onClick = { isNlpcRemark = true; showRemarkSheet = true },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
-                        shape = RoundedCornerShape(8.dp)
-                    ) { Text("Mở nhận xét NLPC", color = Color.White, fontWeight = FontWeight.Bold) }
-                    Spacer(Modifier.height(8.dp))
-                    Button(
-                        onClick = {
-                            viewModel.updateRowCellValue(cell.rowIndex, cell.sheetName, cell.colIndex, "")
-                            advanceToNextRow(cell)
-                        },
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFBDBDBD)),
-                        shape = RoundedCornerShape(8.dp)
-                    ) { Text("Xoá", color = Color.White, fontWeight = FontWeight.Bold) }
-                    Spacer(Modifier.height(16.dp))
+                    // Trống vì đã mở trực tiếp showRemarkSheet
                 }
                 CellInputType.NLPC -> NLPCKeyboard(
                     studentNames = studentNames,
@@ -725,14 +718,13 @@ if (activeCell != null && selectedKeyboardType != null) {
                                 currentValue = newRow.rawCells.getOrElse(cell.colIndex) { "" },
                                 inputType = cell.inputType, studentName = newRow.studentName
                             )
-                            scope.launch { lazyListState.animateScrollToItem(idx) }
                         }
                     },
                     onValue = { v ->
                         viewModel.updateRowCellValue(cell.rowIndex, cell.sheetName, cell.colIndex, v)
                         advanceToNextRow(cell)
                     },
-                    onFillColumn = { viewModel.fillColumn(cell.sheetName, cell.colIndex, CellInputType.NLPC) },
+                    onFillColumn = { viewModel.fillColumn(cell.sheetName, cell.colIndex, CellInputType.NLPC, "Đ") },
                     onPasteColumn = {
                         val clip = clipboardManager.getText()?.text ?: ""
                         if (clip.isNotBlank()) viewModel.pasteColumn(cell.sheetName, cell.colIndex, clip)
@@ -758,7 +750,6 @@ if (activeCell != null && selectedKeyboardType != null) {
                                 currentValue = newRow.rawCells.getOrElse(cell.colIndex) { "" },
                                 inputType = cell.inputType, studentName = newRow.studentName
                             )
-                            scope.launch { lazyListState.animateScrollToItem(idx) }
                         }
                     },
                     onValue = { v ->
@@ -778,7 +769,7 @@ if (showRemarkSheet && activeCell != null) {
     val currentRow = filteredRows.find { it.rowIndex == cell.rowIndex && it.sheetName == cell.sheetName }
 
     ModalBottomSheet(
-        onDismissRequest = { showRemarkSheet = false },
+        onDismissRequest = { showRemarkSheet = false; activeCell = null; selectedKeyboardType = null },
         containerColor = Color.White
     ) {
         RemarkKeyboard(
@@ -786,10 +777,9 @@ if (showRemarkSheet && activeCell != null) {
             grade         = currentRow?.grade ?: "",
             config        = config,
             activeRemarks = activeRemarks,
-            category      = currentSheetName ?: "Chung",
+            category      = config?.subject ?: currentSheetName ?: "Chung",
             commentLibraries = commentLibraries,
             studentNames  = studentNames,
-            nlpcOnly      = isNlpcRemark,
             onJump = { name ->
                 val idx = filteredRows.indexOfFirst { it.studentName == name }
                 if (idx >= 0) {
@@ -800,14 +790,26 @@ if (showRemarkSheet && activeCell != null) {
                         currentValue = newRow.rawCells.getOrElse(cell.colIndex) { "" },
                         inputType = cell.inputType, studentName = newRow.studentName
                     )
-                    scope.launch { lazyListState.animateScrollToItem(idx) }
                 }
             },
             onValue = { v ->
                 viewModel.updateRowCellValue(cell.rowIndex, cell.sheetName, cell.colIndex, v)
                 showRemarkSheet = false
                 advanceToNextRow(cell)
-            }
+            },
+            onFillColumn = { viewModel.fillColumn(cell.sheetName, cell.colIndex, cell.inputType) },
+            onPasteColumn = {
+                val clip = clipboardManager.getText()?.text ?: ""
+                if (clip.isNotBlank()) viewModel.pasteColumn(cell.sheetName, cell.colIndex, clip)
+            },
+            onCopyColumn = {
+                val allCols = columns.filter { it.index != cell.colIndex && it.index >= 0 }
+                copyTargetIndices = allCols.map { it.index }.toSet()
+                showCopyDialog = true
+            },
+            onClearColumn = { viewModel.clearColumn(cell.sheetName, cell.colIndex) },
+            onRandomizeColumn = { viewModel.randomizeColumn(cell.sheetName, cell.colIndex) },
+            nlpcOnly      = isNlpcRemark
         )
     }
 }
