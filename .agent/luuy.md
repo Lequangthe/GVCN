@@ -125,7 +125,14 @@
 - `deleteSession()` phải clear data đồng bộ trước khi navigate về
 - Skill `back` (`.opencode/skills/back/SKILL.md`) ghi nhớ pattern này
 
-## 18. Code Style
+## 18. Header Detection — `extractHeaders` trong `ExcelParser.kt`
+
+- **KHÔNG** dùng keyword detection làm primary — priority là tìm dòng data đầu tiên (không merge + STT số)
+- **KHÔNG** sửa `isDataRow()` mà không kiểm tra lại với file Năng lực phẩm chất + Lớp_3a6_2 + tieng_viet_3a6
+- **LUÔN** giữ fallback keyword detection nếu không tìm thấy data row
+- **LUÔN** đi lên từ headerRowIdx đến 0 để lấy header cho cột trống (multi-level header)
+
+## 19. Code Style
 
 - **KHÔNG** dùng `e.printStackTrace()` — dùng `Log.e(TAG, msg, e)`
 - **KHÔNG** comment code thừa thãi

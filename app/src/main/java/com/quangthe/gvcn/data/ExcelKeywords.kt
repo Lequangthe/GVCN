@@ -7,6 +7,11 @@ object ExcelKeywords {
     val GRADE_XL = listOf("xl", "xếp loại")
     val GRADE_SCORE = listOf("kt", "điểm ck", "kiểm tra", "điểm", "điểm gk")
     val REMARK = listOf("nx", "nhận xét")
+    val REMARK_NLPC = listOf("nx nlpc", "nhận xét nlpc")
+    val NLPC_SUB_ITEMS = listOf(
+        "tự chủ", "giao tiếp", "hợp tác", "giải quyết", "sáng tạo",
+        "yêu nước", "nhân ái", "chăm chỉ", "trung thực", "trách nhiệm"
+    )
     const val GRADE_T = "T"
     const val GRADE_H = "H"
     const val GRADE_C = "C"

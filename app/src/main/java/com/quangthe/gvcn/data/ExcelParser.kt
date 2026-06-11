@@ -47,34 +47,85 @@ class ExcelParser(private val context: Context) {
                 for (sheetIndex in 0 until workbook.numberOfSheets) {
                     val sheet = workbook.getSheetAt(sheetIndex)
                     val sheetName = sheet.sheetName
-                    var headerRowIdx = -1
+                    val merged = sheet.mergedRegions
 
+                    // Tìm dòng đầu tiên không có ô nối merge → đó là dòng data (học sinh đầu tiên)
+                    fun rowHasMerge(rIdx: Int): Boolean =
+                        merged.any { rIdx in it.firstRow..it.lastRow }
+
+                    fun isDataRow(rIdx: Int): Boolean {
+                        val row = sheet.getRow(rIdx) ?: return false
+                        if (rowHasMerge(rIdx)) return false
+                        var cellCount = 0
+                        for (c in 0 until (row.lastCellNum ?: 0)) {
+                            if (ExcelUtils.getCellText(row, c.toInt(), evaluator).isNotBlank()) cellCount++
+                        }
+                        if (cellCount < 2) return false
+                        // Kiểm tra cột A có số STT không
+                        val colA = ExcelUtils.getCellText(row, 0, evaluator)
+                        return colA.toIntOrNull() != null
+                    }
+
+                    var dataStartRow = -1
                     for (rIdx in 0..9) {
-                        val row = sheet.getRow(rIdx) ?: continue
-                        var hasName = false
+                        if (isDataRow(rIdx)) {
+                            dataStartRow = rIdx
+                            break
+                        }
+                    }
 
-                        for (cIdx in 0 until row.lastCellNum) {
-                            val cellStr = ExcelUtils.getCellText(row, cIdx.toInt(), evaluator)
-                            if (cellStr.isBlank()) continue
-                            val nValue = ExcelUtils.norm(cellStr)
-                            if (ExcelKeywords.NAME_COMBINED.any { nValue.contains(it) } ||
-                                (ExcelKeywords.NAME_FIRST.any { nValue == it || nValue.contains(it) } &&
-                                 ExcelKeywords.NAME_LAST.any { nValue.contains(it) })
-                            ) {
-                                hasName = true
+                    // Fallback: nếu không tìm được data row, dùng keyword detection cũ
+                    if (dataStartRow == -1) {
+                        Log.d(TAG, "[$sheetName] Không tìm thấy data row (no-merge), fallback keyword")
+                        var headerRowIdx = -1
+                        for (rIdx in 0..9) {
+                            val row = sheet.getRow(rIdx) ?: continue
+                            var hasName = false
+                            for (cIdx in 0 until row.lastCellNum) {
+                                val cellStr = ExcelUtils.getCellText(row, cIdx.toInt(), evaluator)
+                                if (cellStr.isBlank()) continue
+                                val nValue = ExcelUtils.norm(cellStr)
+                                if (ExcelKeywords.NAME_COMBINED.any { nValue.contains(it) } ||
+                                    (ExcelKeywords.NAME_FIRST.any { nValue == it || nValue.contains(it) } &&
+                                     ExcelKeywords.NAME_LAST.any { nValue.contains(it) })
+                                ) {
+                                    hasName = true
+                                }
+                            }
+                            if (hasName) { headerRowIdx = rIdx; break }
+                        }
+                        if (headerRowIdx == -1) continue
+
+                        val headerRow = sheet.getRow(headerRowIdx)
+                        val columns = mutableListOf<ColumnHeader>()
+                        for (cIdx in 0 until (headerRow?.lastCellNum ?: 0)) {
+                            val text = ExcelUtils.getCellText(headerRow, cIdx.toInt(), evaluator)
+                            columns.add(ColumnHeader(cIdx.toInt(), ExcelUtils.indexToColumnLetter(cIdx.toInt()), text))
+                        }
+                        result.add(SheetHeaders(sheetName, headerRowIdx, columns))
+                        continue
+                    }
+
+                    // Tìm header: dòng kế trên data row, cột nào trống thì nhìn lên trên
+                    val headerRowIdx = dataStartRow - 1
+                    val maxCol = (0..9).maxOfOrNull { sheet.getRow(it)?.lastCellNum?.toInt() ?: 0 } ?: 0
+
+                    val columns = mutableListOf<ColumnHeader>()
+                    for (cIdx in 0 until maxCol) {
+                        var text = ""
+                        // Đi lên từ headerRowIdx đến 0, lấy text đầu tiên tìm thấy
+                        for (r in headerRowIdx downTo 0) {
+                            val row = sheet.getRow(r) ?: continue
+                            val t = ExcelUtils.getCellText(row, cIdx.toInt(), evaluator)
+                            if (t.isNotBlank()) {
+                                text = t
+                                break
                             }
                         }
-                        if (hasName) { headerRowIdx = rIdx; break }
-                    }
-
-                    if (headerRowIdx == -1) continue
-
-                    val headerRow = sheet.getRow(headerRowIdx)
-                    val columns = mutableListOf<ColumnHeader>()
-                    for (cIdx in 0 until (headerRow?.lastCellNum ?: 0)) {
-                        val text = ExcelUtils.getCellText(headerRow, cIdx.toInt(), evaluator)
                         columns.add(ColumnHeader(cIdx.toInt(), ExcelUtils.indexToColumnLetter(cIdx.toInt()), text))
                     }
+                    Log.d(TAG, "[$sheetName] dataStart=$dataStartRow header=$headerRowIdx cols=${
+                        columns.joinToString(", ") { "${it.letter}:${it.text}" }}")
                     result.add(SheetHeaders(sheetName, headerRowIdx, columns))
                 }
                 workbook.close()
@@ -211,7 +262,19 @@ class ExcelParser(private val context: Context) {
                     val finalName2ColIdx = if (userConfig != null && userConfig.name2ColumnLetter.isNotBlank()) ExcelUtils.columnLetterToIndex(userConfig.name2ColumnLetter) else name2ColIdx
                     val finalGradeColIdx = resolveColIndex(userConfig, userConfig?.startColumnLetter ?: "", userConfig?.gradeColumnIndex ?: -1, if (autoXlColIdx >= 0) autoXlColIdx else autoKtColIdx)
                     val finalRemarkColIdx = resolveColIndex(userConfig, userConfig?.remarkColumnLetter ?: "", userConfig?.remarkColumnIndex ?: -1, remarkColIdx)
-                    val startRow = if (userConfig != null) userConfig.startRow - 1 else if (headerRowIdx != -1) headerRowIdx + 1 else 0
+
+                    // Data starts after the last vertically merged row of the header
+                    var mergeLastRow = headerRowIdx
+                    if (headerRowIdx >= 0) {
+                        for (m in sheet.mergedRegions) {
+                            if (m.firstRow == headerRowIdx && m.lastRow > mergeLastRow) {
+                                mergeLastRow = m.lastRow
+                            }
+                        }
+                    }
+                    val startRow = if (userConfig != null) userConfig.startRow - 1
+                        else if (headerRowIdx != -1) mergeLastRow + 1
+                        else 0
 
                     val log = DetectionLog(
                         sheetName = sheetName,

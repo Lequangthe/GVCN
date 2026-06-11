@@ -53,7 +53,9 @@ fun detectInputType(col: ColumnHeader, config: SheetConfig?): CellInputType {
         ExcelKeywords.GRADE_SCORE.any { t.contains(it) } -> CellInputType.SCORE
         ExcelKeywords.GRADE_XL.any { t.contains(it) } -> CellInputType.GRADE
         ExcelKeywords.REMARK.any { t.contains(it) } -> CellInputType.REMARK
-        t.contains("nlpc") || t.contains("năng lực") -> CellInputType.NLPC
+        ExcelKeywords.REMARK_NLPC.any { t.contains(it) } -> CellInputType.REMARK_NLPC
+        t.contains("nlpc") || t.contains("năng lực") || t.contains("phẩm chất") ||
+            ExcelKeywords.NLPC_SUB_ITEMS.any { t.contains(it) } -> CellInputType.NLPC
         col.index == config?.gradeColumnIndex -> CellInputType.GRADE
         col.index == config?.remarkColumnIndex -> CellInputType.REMARK
         else -> CellInputType.TEXT

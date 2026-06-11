@@ -514,7 +514,7 @@ fun advanceToNextRow(cell: ActiveCellState) {
 // === Tier 1: Picker + Jump + Bulk ===
 if (activeCell != null && selectedKeyboardType == null && !showRemarkSheet) {
     val cell = activeCell!!
-    val colLabel = columns.find { it.index == cell.colIndex }?.let { "${it.letter}: ${it.text}" } ?: "Cột ${cell.colIndex}"
+    val colLabel = columns.find { it.index == cell.colIndex }?.let { "${it.text}" } ?: "Cột ${cell.colIndex}"
     val headerCol = columns.find { it.index == cell.colIndex }
     val suggested = if (headerCol != null) detectInputType(headerCol, config) else cell.inputType
     ModalBottomSheet(
@@ -553,7 +553,7 @@ if (activeCell != null && selectedKeyboardType == null && !showRemarkSheet) {
 // === Tier 2: Keyboard ===
 if (activeCell != null && selectedKeyboardType != null) {
     val cell = activeCell!!
-    val colLabel = columns.find { it.index == cell.colIndex }?.let { "${it.letter}: ${it.text}" } ?: "Cột ${cell.colIndex}"
+    val colLabel = columns.find { it.index == cell.colIndex }?.let { "${it.text}" } ?: "Cột ${cell.colIndex}"
     ModalBottomSheet(
         onDismissRequest = {
             activeCell = null
@@ -798,7 +798,7 @@ if (showCopyDialog && activeCell != null) {
         title = { Text("Sao chép cột", fontWeight = FontWeight.Bold) },
         text = {
             Column {
-                Text("Nguồn: ${columns.find { it.index == cell.colIndex }?.let { "${it.letter}: ${it.text}" } ?: "Cột ${cell.colIndex}"}", fontSize = 13.sp)
+                Text("Nguồn: ${columns.find { it.index == cell.colIndex }?.let { "${it.text}" } ?: "Cột ${cell.colIndex}"}", fontSize = 13.sp)
                 Text("Chọn cột đích:", fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
                 allCols.forEach { col ->
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable {
@@ -813,7 +813,7 @@ if (showCopyDialog && activeCell != null) {
                             }
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("${col.letter}: ${col.text}", fontSize = 12.sp)
+                        Text("${col.text}", fontSize = 12.sp)
                     }
                 }
             }
@@ -852,14 +852,14 @@ private fun TableHeader(
             verticalAlignment = Alignment.CenterVertically
         ) {
             frozenColumns.forEach { col ->
-                HeaderCell("${col.letter}: ${col.text}", columnWidths[col.index] ?: 80.dp)
+                HeaderCell("${col.text}", columnWidths[col.index] ?: 80.dp)
             }
             Row(
                 modifier = Modifier.weight(1f).horizontalScroll(horizontalScrollState),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 scrollColumns.forEach { col ->
-                    HeaderCell("${col.letter}: ${col.text}", columnWidths[col.index] ?: 80.dp)
+                    HeaderCell("${col.text}", columnWidths[col.index] ?: 80.dp)
                 }
             }
         }
@@ -872,7 +872,7 @@ private fun TableHeader(
             verticalAlignment = Alignment.CenterVertically
         ) {
             columns.forEach { col ->
-                HeaderCell("${col.letter}: ${col.text}", columnWidths[col.index] ?: 80.dp)
+                HeaderCell("${col.text}", columnWidths[col.index] ?: 80.dp)
             }
         }
     }
