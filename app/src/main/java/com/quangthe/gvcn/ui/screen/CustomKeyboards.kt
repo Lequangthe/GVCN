@@ -1,5 +1,6 @@
 package com.quangthe.gvcn.ui.screen
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -540,6 +541,7 @@ private fun PickerButton(
 //   +  thư viện (commentLibraries[category])
 // ─────────────────────────────────────────────────────────────────────────────
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RemarkKeyboard(
     current: String,
@@ -599,7 +601,7 @@ fun RemarkKeyboard(
         )
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val label = if (nlpcOnly) "NLPC" else subject
+            val label = if (nlpcOnly) "NHẬN XÉT NLPC" else subject
             Text(
                 text = if (grade.isNotEmpty()) "$label ($grade)" else label,
                 fontWeight = FontWeight.Bold,
@@ -673,29 +675,56 @@ fun RemarkKeyboard(
         val scrollState = rememberScrollState()
         Column(modifier = Modifier.heightIn(max = 200.dp).verticalScroll(scrollState)) {
             if (subjectOptions.isNotEmpty()) {
-                Text("Gợi ý $subject:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.Gray)
-                subjectOptions.forEach { remark ->
-                    Text("• $remark", fontSize = 12.sp,
-                        modifier = Modifier.fillMaxWidth().clickable { input = remark }.padding(vertical = 4.dp),
-                        color = Color(0xFF444444))
+                Text("Gợi ý $subject:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(bottom = 4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    subjectOptions.forEach { remark ->
+                        Surface(
+                            onClick = { input = remark },
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFFE8F5E9),
+                            border = BorderStroke(1.dp, Color(0xFFA5D6A7))
+                        ) {
+                            Text(remark, fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                color = Color(0xFF2E7D32))
+                        }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
             }
             if (nlpcOptions.isNotEmpty()) {
-                Text("Gợi ý NLPC:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.Gray)
-                nlpcOptions.forEach { remark ->
-                    Text("• $remark", fontSize = 12.sp,
-                        modifier = Modifier.fillMaxWidth().clickable { input = remark }.padding(vertical = 4.dp),
-                        color = Color(0xFF444444))
+                Text("Gợi ý NLPC:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(bottom = 4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    nlpcOptions.forEach { remark ->
+                        Surface(
+                            onClick = { input = remark },
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFFE3F2FD),
+                            border = BorderStroke(1.dp, Color(0xFF90CAF9))
+                        ) {
+                            Text(remark, fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                color = Color(0xFF1565C0))
+                        }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
             }
             if (libraryOptions.isNotEmpty()) {
-                Text("Thư viện ($category):", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.Gray)
-                libraryOptions.forEach { comment ->
-                    Text("• $comment", fontSize = 12.sp,
-                        modifier = Modifier.fillMaxWidth().clickable { input = comment }.padding(vertical = 4.dp),
-                        color = Color(0xFF444444))
+                Text("Thư viện ($category):", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(bottom = 4.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    libraryOptions.forEach { comment ->
+                        Surface(
+                            onClick = { input = comment },
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFFFFF3E0),
+                            border = BorderStroke(1.dp, Color(0xFFFFCC80))
+                        ) {
+                            Text(comment, fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                color = Color(0xFFE65100))
+                        }
+                    }
                 }
             }
         }

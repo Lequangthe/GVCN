@@ -571,6 +571,7 @@ fun MainScreen(viewModel: ExcelViewModel, onNavigateToPreview: () -> Unit) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 var showAddSubjectDialog by remember { mutableStateOf(false) }
                                 var newSubjectName by remember { mutableStateOf("") }
+                                var deleteSubject by remember { mutableStateOf<String?>(null) }
 
                                 if (showAddSubjectDialog) {
                                     AlertDialog(
@@ -601,9 +602,23 @@ fun MainScreen(viewModel: ExcelViewModel, onNavigateToPreview: () -> Unit) {
 
                                 FlowRow(modifier = Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     filteredSubjects.forEach { subject ->
-                                        FilterChip(selected = false, onClick = { activeSubjectDialog = subject }, label = { Text(subject, fontWeight = FontWeight.Bold) }, leadingIcon = { Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(18.dp)) }, colors = FilterChipDefaults.filterChipColors(containerColor = Color.White))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            FilterChip(selected = false, onClick = { activeSubjectDialog = subject }, label = { Text(subject, fontWeight = FontWeight.Bold) }, leadingIcon = { Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(18.dp)) }, colors = FilterChipDefaults.filterChipColors(containerColor = Color.White))
+                                            IconButton(onClick = { deleteSubject = subject }, modifier = Modifier.size(22.dp)) {
+                                                Icon(Icons.Default.Delete, contentDescription = "Xoá", modifier = Modifier.size(14.dp), tint = Color.Red.copy(alpha = 0.6f))
+                                            }
+                                        }
                                     }
                                     AssistChip(onClick = { showAddSubjectDialog = true }, label = { Text("THÊM MÔN") }, leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp)) })
+                                }
+                                if (deleteSubject != null) {
+                                    AlertDialog(
+                                        onDismissRequest = { deleteSubject = null },
+                                        title = { Text("Xoá môn") },
+                                        text = { Text("Xoá môn \"${deleteSubject}\"? Nhận xét của môn này sẽ bị xoá theo.") },
+                                        confirmButton = { Button(onClick = { viewModel.deleteSubject(deleteSubject!!); deleteSubject = null }) { Text("OK") } },
+                                        dismissButton = { TextButton(onClick = { deleteSubject = null }) { Text("Huỷ") } }
+                                    )
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
                                 OutlinedButton(onClick = { showSampleConfirm = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF2E7D32)), shape = RoundedCornerShape(8.dp)) {
@@ -771,6 +786,8 @@ fun CommentLibraryTab(viewModel: ExcelViewModel) {
     var showAddComment by remember { mutableStateOf(false) }
     var editingCommentIndex by remember { mutableStateOf(-1) }
     var commentText by remember { mutableStateOf("") }
+    var deleteCategoryName by remember { mutableStateOf<String?>(null) }
+    var deleteCommentInfo by remember { mutableStateOf<Pair<String, Int>?>(null) }
 
     Column(modifier = Modifier.padding(16.dp)) {
         // Nạp nhận xét hệ thống
@@ -798,10 +815,7 @@ fun CommentLibraryTab(viewModel: ExcelViewModel) {
                             Spacer(Modifier.width(6.dp))
                             Text(category, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 2)
                             Text("$count", fontSize = 10.sp, color = Color.Gray)
-                            IconButton(onClick = {
-                                viewModel.deleteCategory(category)
-                                android.widget.Toast.makeText(context, "Đã xoá thư mục", android.widget.Toast.LENGTH_SHORT).show()
-                            }, modifier = Modifier.size(24.dp)) {
+                            IconButton(onClick = { deleteCategoryName = category }, modifier = Modifier.size(24.dp)) {
                                 Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.Red.copy(alpha = 0.6f))
                             }
                         }
@@ -816,6 +830,28 @@ fun CommentLibraryTab(viewModel: ExcelViewModel) {
                 Text("NẠP NHẬN XÉT HỆ THỐNG", fontSize = 11.sp)
             }
         }
+    }
+
+    // Dialog xác nhận xoá thư mục
+    if (deleteCategoryName != null) {
+        AlertDialog(
+            onDismissRequest = { deleteCategoryName = null },
+            title = { Text("Xoá thư mục") },
+            text = { Text("Xoá thư mục \"${deleteCategoryName}\"? Toàn bộ nhận xét trong thư mục này sẽ bị xoá.") },
+            confirmButton = { Button(onClick = { viewModel.deleteCategory(deleteCategoryName!!); deleteCategoryName = null }) { Text("OK") } },
+            dismissButton = { TextButton(onClick = { deleteCategoryName = null }) { Text("Huỷ") } }
+        )
+    }
+
+    // Dialog xác nhận xoá nhận xét
+    if (deleteCommentInfo != null) {
+        AlertDialog(
+            onDismissRequest = { deleteCommentInfo = null },
+            title = { Text("Xoá nhận xét") },
+            text = { Text("Xoá nhận xét này?") },
+            confirmButton = { Button(onClick = { viewModel.deleteCommentFromCategory(deleteCommentInfo!!.first, deleteCommentInfo!!.second); deleteCommentInfo = null }) { Text("OK") } },
+            dismissButton = { TextButton(onClick = { deleteCommentInfo = null }) { Text("Huỷ") } }
+        )
     }
 
     // Dialog thêm thư mục
@@ -887,7 +923,7 @@ fun CommentLibraryTab(viewModel: ExcelViewModel) {
                                             Icon(Icons.Default.Edit, contentDescription = "Sửa", modifier = Modifier.size(18.dp))
                                         }
                                         IconButton(onClick = {
-                                            viewModel.deleteCommentFromCategory(category, index)
+                                            deleteCommentInfo = category to index
                                         }, modifier = Modifier.size(32.dp)) {
                                             Icon(Icons.Default.Delete, contentDescription = "Xoá", modifier = Modifier.size(18.dp), tint = Color.Red.copy(alpha = 0.7f))
                                         }

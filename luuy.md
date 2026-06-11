@@ -132,7 +132,18 @@
 - **LUÔN** giữ fallback keyword detection nếu không tìm thấy data row
 - **LUÔN** đi lên từ headerRowIdx đến 0 để lấy header cho cột trống (multi-level header)
 
-## 19. Code Style
+## 19. Delete Chip — Phải có xác nhận OK/Huỷ
+
+- **KHÔNG** xoá chip (môn học / thư mục / nhận xét) ngay khi bấm nút thùng rác — phải hiện `AlertDialog` hỏi lại
+- `deleteSubject`, `deleteCategoryName`, `deleteCommentInfo` là state kiểm soát dialog
+
+## 20. REMARK_NLPC Keyboard
+
+- `detectInputType` trả về `REMARK_NLPC` cho `NLPC_SUB_ITEMS` (tự chủ, giao tiếp, yêu nước...) — không phải `NLPC` (grade T/Đ/C)
+- `RemarkKeyboard` suggestion giờ là `FlowRow` chip (Surface có border) thay vì bullet text
+- Label khi `nlpcOnly` là "NHẬN XÉT NLPC" thay vì "NLPC"
+
+## 21. Code Style
 
 - **KHÔNG** dùng `e.printStackTrace()` — dùng `Log.e(TAG, msg, e)`
 - **KHÔNG** comment code thừa thãi
