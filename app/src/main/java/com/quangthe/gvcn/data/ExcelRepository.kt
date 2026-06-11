@@ -50,4 +50,9 @@ class ExcelRepository(context: Context) {
     suspend fun deleteLibraryLocally(name: String) = storage.deleteLibraryLocally(name)
 
     fun getSampleBank() = sampleBank.getSampleBank()
+
+    suspend fun saveSession(json: String) = storage.saveSession(json)
+    suspend fun loadSession(): String? = storage.loadSession()
+    suspend fun deleteSession() = storage.deleteSession()
+    fun hasSession(): Boolean = storage.hasSession()
 }

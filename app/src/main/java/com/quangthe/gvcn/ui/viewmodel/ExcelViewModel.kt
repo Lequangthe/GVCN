@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.quangthe.gvcn.data.CellInputType
+import com.quangthe.gvcn.data.ColumnHeader
 import com.quangthe.gvcn.data.DetectionLog
 import com.quangthe.gvcn.data.ExcelKeywords
 import com.quangthe.gvcn.data.ExcelRepository
@@ -120,9 +121,12 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
     private val _exportedUri = MutableStateFlow<Uri?>(null)
     val exportedUri: StateFlow<Uri?> = _exportedUri.asStateFlow()
 
+    private val _hasSavedSession = MutableStateFlow(false)
+    val hasSavedSession: StateFlow<Boolean> = _hasSavedSession.asStateFlow()
+
     init {
         refreshSavedLibraries()
-        // Tự động nạp thư viện lần cuối sử dụng
+        _hasSavedSession.value = repository.hasSession()
         viewModelScope.launch {
             repository.loadLastUsedLibrary()?.let { json ->
                 importRemarksFromJson(json)
@@ -727,6 +731,11 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
 
             val headers = repository.extractHeaders(uri)
             _sheetHeaders.value = headers.associateBy { it.sheetName }
+            headers.forEach { sh ->
+                Log.d("Headers", "Sheet [${sh.sheetName}] (row ${sh.headerRow}): ${
+                    sh.columns.joinToString(", ") { "${it.letter}:${it.text}" }
+                }")
+            }
 
             // Tự động nhận diện cấu hình ban đầu
             val (_, logs) = repository.parseExcelForPreview(uri, emptyMap(), emptyMap())
@@ -1215,6 +1224,167 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
         _selectedRowIndex.value = null
         _uiState.value = ExcelUiState.Idle
         _filePreview.value = null
+    }
+
+    fun saveSession() {
+        viewModelScope.launch {
+            try {
+                val root = JSONObject()
+                root.put("selectedFileName", _selectedFileName.value ?: "")
+                root.put("inputUri", _inputUri.value?.toString() ?: "")
+
+                val rowsArr = org.json.JSONArray()
+                _tableRows.value.forEach { row ->
+                    val rowObj = JSONObject()
+                    rowObj.put("rowIndex", row.rowIndex)
+                    rowObj.put("sheetName", row.sheetName)
+                    rowObj.put("studentName", row.studentName)
+                    rowObj.put("grade", row.grade)
+                    rowObj.put("remark", row.remark)
+                    val cellsArr = org.json.JSONArray(row.rawCells)
+                    rowObj.put("rawCells", cellsArr)
+                    rowsArr.put(rowObj)
+                }
+                root.put("tableRows", rowsArr)
+
+                val namesArr = org.json.JSONArray(_sheetNames.value)
+                root.put("sheetNames", namesArr)
+
+                val mappingObj = JSONObject()
+                _sheetMapping.value.forEach { (name, config) ->
+                    val cfgObj = JSONObject()
+                    cfgObj.put("subject", config.subject)
+                    cfgObj.put("startRow", config.startRow)
+                    cfgObj.put("startColumnLetter", config.startColumnLetter)
+                    cfgObj.put("remarkColumnLetter", config.remarkColumnLetter)
+                    cfgObj.put("nameColumnLetter", config.nameColumnLetter)
+                    cfgObj.put("name2ColumnLetter", config.name2ColumnLetter)
+                    cfgObj.put("nameColumnIndex", config.nameColumnIndex)
+                    cfgObj.put("scoreColumnIndex", config.scoreColumnIndex)
+                    cfgObj.put("gradeColumnIndex", config.gradeColumnIndex)
+                    cfgObj.put("remarkColumnIndex", config.remarkColumnIndex)
+                    mappingObj.put(name, cfgObj)
+                }
+                root.put("sheetMapping", mappingObj)
+
+                val headersObj = JSONObject()
+                _sheetHeaders.value.forEach { (name, headers) ->
+                    val hObj = JSONObject()
+                    hObj.put("sheetName", headers.sheetName)
+                    hObj.put("headerRow", headers.headerRow)
+                    val colsArr = org.json.JSONArray()
+                    headers.columns.forEach { col ->
+                        val colObj = JSONObject()
+                        colObj.put("index", col.index)
+                        colObj.put("letter", col.letter)
+                        colObj.put("text", col.text)
+                        colsArr.put(colObj)
+                    }
+                    hObj.put("columns", colsArr)
+                    headersObj.put(name, hObj)
+                }
+                root.put("sheetHeaders", headersObj)
+
+                repository.saveSession(root.toString(4))
+                _uiState.value = ExcelUiState.Success("Đã lưu phiên làm việc")
+                _hasSavedSession.value = true
+            } catch (e: Exception) {
+                _uiState.value = ExcelUiState.Error("Lỗi khi lưu phiên: ${e.message}")
+            }
+        }
+    }
+
+    suspend fun loadSession() {
+        try {
+            val jsonStr = repository.loadSession() ?: return
+            val root = JSONObject(jsonStr)
+
+            _selectedFileName.value = root.optString("selectedFileName", "")
+            val uriStr = root.optString("inputUri", "")
+            _inputUri.value = if (uriStr.isNotEmpty()) Uri.parse(uriStr) else null
+
+            val rowsArr = root.getJSONArray("tableRows")
+            val rows = mutableListOf<StudentRow>()
+            for (i in 0 until rowsArr.length()) {
+                val rowObj = rowsArr.getJSONObject(i)
+                val cellsArr = rowObj.getJSONArray("rawCells")
+                val cells = (0 until cellsArr.length()).map { cellsArr.getString(it) }
+                rows.add(StudentRow(
+                    rowIndex = rowObj.getInt("rowIndex"),
+                    sheetName = rowObj.getString("sheetName"),
+                    studentName = rowObj.getString("studentName"),
+                    grade = rowObj.optString("grade", ""),
+                    remark = rowObj.optString("remark", ""),
+                    rawCells = cells
+                ))
+            }
+            _tableRows.value = rows
+
+            val namesArr = root.getJSONArray("sheetNames")
+            _sheetNames.value = (0 until namesArr.length()).map { namesArr.getString(it) }
+
+            val mappingObj = root.getJSONObject("sheetMapping")
+            val mapping = mutableMapOf<String, SheetConfig>()
+            val mapKeys = mappingObj.keys()
+            while (mapKeys.hasNext()) {
+                val name = mapKeys.next()
+                val cfgObj = mappingObj.getJSONObject(name)
+                mapping[name] = SheetConfig(
+                    subject = cfgObj.optString("subject", ""),
+                    startRow = cfgObj.optInt("startRow", 0),
+                    startColumnLetter = cfgObj.optString("startColumnLetter", ""),
+                    remarkColumnLetter = cfgObj.optString("remarkColumnLetter", ""),
+                    nameColumnLetter = cfgObj.optString("nameColumnLetter", ""),
+                    name2ColumnLetter = cfgObj.optString("name2ColumnLetter", ""),
+                    nameColumnIndex = cfgObj.optInt("nameColumnIndex", -1),
+                    scoreColumnIndex = cfgObj.optInt("scoreColumnIndex", -1),
+                    gradeColumnIndex = cfgObj.optInt("gradeColumnIndex", -1),
+                    remarkColumnIndex = cfgObj.optInt("remarkColumnIndex", -1)
+                )
+            }
+            _sheetMapping.value = mapping
+
+            val headersObj = root.getJSONObject("sheetHeaders")
+            val headers = mutableMapOf<String, SheetHeaders>()
+            val headerKeys = headersObj.keys()
+            while (headerKeys.hasNext()) {
+                val name = headerKeys.next()
+                val hObj = headersObj.getJSONObject(name)
+                val colsArr = hObj.getJSONArray("columns")
+                val cols = (0 until colsArr.length()).map { i ->
+                    val colObj = colsArr.getJSONObject(i)
+                    ColumnHeader(
+                        index = colObj.getInt("index"),
+                        letter = colObj.getString("letter"),
+                        text = colObj.getString("text")
+                    )
+                }
+                headers[name] = SheetHeaders(
+                    sheetName = hObj.optString("sheetName", name),
+                    headerRow = hObj.optInt("headerRow", 0),
+                    columns = cols
+                )
+            }
+            _sheetHeaders.value = headers
+            headers.forEach { (name, sh) ->
+                Log.d("Headers", "Session load — Sheet [$name] (row ${sh.headerRow}): ${
+                    sh.columns.joinToString(", ") { "${it.letter}:${it.text}" }
+                }")
+            }
+
+            _hasSavedSession.value = true
+        } catch (e: Exception) {
+            Log.e("ExcelViewModel", "Lỗi khi nạp phiên", e)
+            _uiState.value = ExcelUiState.Error("Không thể nạp phiên làm việc")
+        }
+    }
+
+    fun deleteSession() {
+        _hasSavedSession.value = false
+        clearPreviewData()
+        viewModelScope.launch {
+            repository.deleteSession()
+        }
     }
 
     fun exportRemarksJson(): String {

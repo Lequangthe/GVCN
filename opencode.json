@@ -1,0 +1,9 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "skills": {
+    "back": {
+      "description": "Fix navigation back white screen in PreviewScreen. Use when issues relate to back navigation, session delete, or popBackStack in the Excel/Preview flow.",
+      "location": ".opencode/skills/back/SKILL.md"
+    }
+  }
+}

@@ -67,4 +67,31 @@ class LibraryStorage(private val context: Context) {
             Log.e(TAG, "Lỗi khi xoá thư viện", e)
         }
     }
+
+    suspend fun saveSession(json: String) = withContext(Dispatchers.IO) {
+        try {
+            File(context.filesDir, "current_session.json").writeText(json)
+        } catch (e: Exception) {
+            Log.e(TAG, "Lỗi khi lưu phiên", e)
+        }
+    }
+
+    suspend fun loadSession(): String? = withContext(Dispatchers.IO) {
+        try {
+            val file = File(context.filesDir, "current_session.json")
+            if (file.exists()) file.readText() else null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    suspend fun deleteSession() = withContext(Dispatchers.IO) {
+        try {
+            File(context.filesDir, "current_session.json").delete()
+        } catch (e: Exception) {
+            Log.e(TAG, "Lỗi khi xoá phiên", e)
+        }
+    }
+
+    fun hasSession(): Boolean = File(context.filesDir, "current_session.json").exists()
 }

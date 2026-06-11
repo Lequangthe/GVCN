@@ -36,9 +36,9 @@ fun AppNavGraph(
         composable(Screen.Preview.route) {
             val tableRows by viewModel.tableRows.collectAsState()
 
-            LaunchedEffect(tableRows) {
+            LaunchedEffect(Unit) {
                 if (tableRows.isEmpty()) {
-                    navController.popBackStack()
+                    viewModel.loadSession()
                 }
             }
 
@@ -47,6 +47,7 @@ fun AppNavGraph(
             PreviewScreen(
                 viewModel = viewModel,
                 onBack = {
+                    navController.popBackStack()
                     viewModel.clearPreviewData()
                 }
             )

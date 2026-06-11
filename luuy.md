@@ -108,7 +108,24 @@
 - **KHÔNG** để nút "ĐỔI TÊN THƯ VIỆN" riêng — tích hợp icon bút ✏️ vào dòng "Bạn đang xem thư viện: ..."
 - **KHÔNG** đặt tên thư viện bên trong card LỚP HỌC — để standalone phía trên tất cả cards
 
-## 16. Code Style
+## 16. Session — Lưu phiên làm việc
+
+- **KHÔNG** dùng nút Save (đĩa mềm) để export file nữa — nó gọi `viewModel.saveSession()` để lưu trạng thái bảng vào `current_session.json`
+- **KHÔNG** thay đổi tên file `current_session.json` — nó được đọc bởi `NavGraph` khi vào Preview
+- **KHÔNG** xoá `session` khỏi `LibraryStorage` — `ExcelViewModel` phụ thuộc vào nó
+- **KHÔNG** bỏ qua `loadSession()` khi vào Preview — nếu không load, `tableRows` rỗng và Preview sẽ không hiện
+- **KHÔNG** lẫn lộn giữa "save session" và "export file" — export file (Xuất file) giữ nguyên ở bottom bar
+- **KHÔNG** dùng `Popup` cho JumpRow drag-to-select — dùng inline Column vì Kotlin 2.2.10 không hỗ trợ `positionInWindow/Root`
+- **KHÔNG** thay `detectDragGesturesAfterLongPress` bằng `combinedClickable(onLongClick)` — dialog AlertDialog cũ đã được thay thế
+
+## 17. Back Navigation — PreviewScreen
+
+- **KHÔNG** gọi `clearPreviewData()` trước `popBackStack()` — sẽ gây trắng màn hình
+- **LUÔN** `popBackStack()` trước, rồi mới `clearPreviewData()`
+- `deleteSession()` phải clear data đồng bộ trước khi navigate về
+- Skill `back` (`.opencode/skills/back/SKILL.md`) ghi nhớ pattern này
+
+## 18. Code Style
 
 - **KHÔNG** dùng `e.printStackTrace()` — dùng `Log.e(TAG, msg, e)`
 - **KHÔNG** comment code thừa thãi

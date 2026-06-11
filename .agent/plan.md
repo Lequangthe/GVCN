@@ -26,7 +26,7 @@ com.quangthe.gvcn/
 │   │   └── NavGraph.kt          # Navigation Compose — Screen sealed class
 │   ├── screen/
 │   │   ├── MainScreen.kt        # Library management + file selection + config
-│   │   └── PreviewScreen.kt     # Preview table + random + export
+│   │   └── PreviewScreen.kt     # Preview table + export + session save/delete
 │   ├── viewmodel/
 │   │   └── ExcelViewModel.kt    # Single ViewModel (could split later)
 │   └── theme/
@@ -115,22 +115,22 @@ Column detection uses constants from `ExcelKeywords.kt`:
 
 ## 7. Library JSON Format (v2 with Class/Semester)
 
-```json
-{
-  "libraryName": "Thư viện của tôi",
-  "classes": {
-    "4A1": {
-      "HK1": {
-        "Toán": { "T": "câu NX...\ncâu NX...", "H": "...", "C": "..." },
-        "Tiếng Việt": { ... }
-      },
-      "HK2": { ... }
-    }
-  },
-  "activeClass": "4A1",
-  "activeSemester": "HK1"
-}
-```
+
+-{
+ - "libraryName": "Thư viện của tôi",
+ - "classes": {
+ -   "4A1": {
+ -     "HK1": {
+  -      "Toán": { "T": "câu NX...\ncâu NX...", "H": "...", "C": "..." },
+  -      "Tiếng Việt": { ... }
+   -   },
+  -    "HK2": { ... }
+ -   }
+ -- },
+  -"activeClass": "4A1",
+ - "activeSemester": "HK1"
+# -}
+
 
 **Backward compatible**: If JSON only has `"remarks"` (v1 format), import automatically wraps it into `"Mặc định" / "HK1"`.
 
@@ -203,7 +203,36 @@ filteredSubjects: StateFlow<List<String>>      ← what FlowRow displays
 
 ---
 
-## 12. Key Don't-Break Rules
+## 12. Session Persistence (current_session.json)
+
+`LibraryStorage` provides session save/load/delete:
+
+- `saveSession(json)` — saves to `context.filesDir/current_session.json`
+- `loadSession()` — reads the file, returns JSON string
+- `deleteSession()` — deletes the file
+- `hasSession(): Boolean` — synchronous check (no coroutine needed)
+
+`ExcelViewModel` serializes: `_tableRows`, `_sheetNames`, `_sheetMapping`, `_sheetHeaders`, `_selectedFileName`, `_inputUri`.
+
+`NavGraph` auto-calls `viewModel.loadSession()` when entering Preview if `tableRows` is empty.
+
+**🚫 NEVER** store session data outside `LibraryStorage`.
+**🚫 NEVER** change `current_session.json` filename without updating both save and load.
+
+---
+
+## 13. JumpRow — Drag-to-Select (nhấn giữ + rê)
+
+`JumpRow` in `CustomKeyboards.kt` uses `detectDragGesturesAfterLongPress`:
+- Single tap → jump to first name in group
+- Long press + drag → inline popup below the letter row, finger position highlights item, release selects
+- Uses `combinedClickable(onClick = { ... })` + `pointerInput { detectDragGesturesAfterLongPress(...) }` per letter Box
+- `LongPressPopupState` data class tracks drag offset and selected index
+- Popup rendered inline (below Row, inside Column), NOT as overlay (`Popup` was avoided due to Kotlin 2.2.10 compatibility)
+
+---
+
+## 14. Key Don't-Break Rules
 
 1. **DO NOT** change `package` declarations
 2. **DO NOT** rename `GVCNTheme` or `Theme.GVCN`

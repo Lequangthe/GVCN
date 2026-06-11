@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -111,7 +112,6 @@ fun PreviewScreen(
 
     val config = currentSheetName?.let { sheetMapping[it] }
 
-    var randomizeOnlyCurrentSheet by remember { mutableStateOf(true) }
     var showBackDialog by remember { mutableStateOf(false) }
     var freezeName by remember { mutableStateOf(false) }
     var freezeColCount by remember { mutableStateOf(2) }
@@ -202,7 +202,7 @@ fun PreviewScreen(
         AlertDialog(
             onDismissRequest = { showBackDialog = false },
             title = { Text("Xác nhận") },
-            text = { Text("Bạn có chắc muốn quay lại? Dữ liệu chưa được lưu sẽ mất.") },
+            text = { Text("Bạn có chắc muốn quay lại? Dữ liệu chưa lưu phiên sẽ mất.") },
             confirmButton = {
                 Button(
                     onClick = { showBackDialog = false; onBack() },
@@ -303,12 +303,14 @@ fun PreviewScreen(
                     IconButton(onClick = { showSetupDialog = true }) {
                         Icon(Icons.Default.Settings, contentDescription = "Cài đặt")
                     }
+                    IconButton(onClick = { viewModel.saveSession() }) {
+                        Icon(Icons.Default.Save, contentDescription = "Lưu phiên")
+                    }
                     IconButton(onClick = {
-                        val extension = if (selectedFileName?.lowercase()?.endsWith(".xls") == true) ".xls" else ".xlsx"
-                        val baseName = selectedFileName?.substringBeforeLast(".") ?: "KetQua"
-                        saveAsLauncher.launch("${baseName}_DaNX$extension")
+                        viewModel.deleteSession()
+                        onBack()
                     }) {
-                        Icon(Icons.Default.Save, contentDescription = "Export")
+                        Icon(Icons.Default.Delete, contentDescription = "Xoá phiên")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -339,19 +341,6 @@ fun PreviewScreen(
                             color = if (hasNoGradeCount > 0) MaterialTheme.colorScheme.error else Color.DarkGray,
                             fontWeight = FontWeight.Bold
                         )
-
-                        Text("Chế độ: ", style = MaterialTheme.typography.labelMedium)
-                        FilterChip(
-                            selected = randomizeOnlyCurrentSheet,
-                            onClick = { randomizeOnlyCurrentSheet = true },
-                            label = { Text("Sheet này", fontSize = 10.sp) }
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        FilterChip(
-                            selected = !randomizeOnlyCurrentSheet,
-                            onClick = { randomizeOnlyCurrentSheet = false },
-                            label = { Text("Tất cả", fontSize = 10.sp) }
-                        )
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
@@ -360,20 +349,6 @@ fun PreviewScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
-                            onClick = {
-                                if (randomizeOnlyCurrentSheet) {
-                                    viewModel.randomizeAll(currentSheetName)
-                                } else {
-                                    viewModel.randomizeAll(null)
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(if (randomizeOnlyCurrentSheet) "RANDOM SHEET NÀY" else "RANDOM TẤT CẢ", fontSize = 11.sp)
-                        }
                         Button(
                             onClick = {
                                 val extension = if (selectedFileName?.lowercase()?.endsWith(".xls") == true) ".xls" else ".xlsx"
