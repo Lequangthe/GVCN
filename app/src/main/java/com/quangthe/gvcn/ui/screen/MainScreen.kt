@@ -31,19 +31,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.quangthe.gvcn.data.DetectionLog
 import com.quangthe.gvcn.data.ExcelKeywords
-import com.quangthe.gvcn.data.SheetConfig
-import com.quangthe.gvcn.data.SheetHeaders
 import com.quangthe.gvcn.ui.viewmodel.ExcelUiState
 import com.quangthe.gvcn.ui.viewmodel.ExcelViewModel
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 
 @Composable
 fun GradeRemarkInput(
@@ -173,41 +163,6 @@ fun RemarkDialog(subject: String, viewModel: ExcelViewModel, onDismiss: () -> Un
     )
 }
 
-@Composable
-private fun ColumnDropdown(
-    columns: List<com.quangthe.gvcn.data.ColumnHeader>,
-    selectedIndex: Int,
-    label: String,
-    onSelected: (Int) -> Unit
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val selected = columns.find { it.index == selectedIndex }
-    Box {
-        OutlinedButton(
-            onClick = { expanded = true },
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-        ) {
-            Text(
-                text = if (selected != null) "${selected.letter}: ${selected.text}" else label,
-                fontSize = 9.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            columns.forEach { col ->
-                DropdownMenuItem(
-                    text = { Text("${col.letter}: ${col.text}", fontSize = 11.sp) },
-                    onClick = { onSelected(col.index); expanded = false }
-                )
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MainScreen(viewModel: ExcelViewModel, onNavigateToPreview: () -> Unit) {
@@ -220,7 +175,6 @@ fun MainScreen(viewModel: ExcelViewModel, onNavigateToPreview: () -> Unit) {
     val activeRemarks by viewModel.activeRemarks.collectAsState()
     val availableSubjects by viewModel.availableSubjects.collectAsState()
     val filteredSubjects by viewModel.filteredSubjects.collectAsState()
-    val searchQuery by viewModel.searchQuery.collectAsState()
     val savedLibraries by viewModel.savedLibraries.collectAsState()
     val detectionLogs by viewModel.detectionLogs.collectAsState()
     val sheetHeaders by viewModel.sheetHeaders.collectAsState()
@@ -441,7 +395,7 @@ fun MainScreen(viewModel: ExcelViewModel, onNavigateToPreview: () -> Unit) {
             // Card 1: LỚP HỌC
             Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)) {
                 Column {
-                    Surface(modifier = Modifier.fillMaxWidth(), color = Color(0xFF6750A4)) {
+                    Surface(modifier = Modifier.fillMaxWidth(), color = Color(0xFF2E7D32)) {
                         Text("LỚP HỌC", modifier = Modifier.padding(12.dp).fillMaxWidth(), textAlign = TextAlign.Center, fontWeight = FontWeight.ExtraBold, color = Color.White, style = MaterialTheme.typography.titleMedium)
                     }
                     Column(modifier = Modifier.padding(16.dp)) {
@@ -585,31 +539,44 @@ fun MainScreen(viewModel: ExcelViewModel, onNavigateToPreview: () -> Unit) {
                                     )
                                 }
 
-                                OutlinedTextField(
-                                    value = searchQuery,
-                                    onValueChange = { viewModel.setSearchQuery(it) },
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                                    placeholder = { Text("Tìm môn học...") },
-                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodySmall
-                                )
-
                                 if (availableSubjects.isEmpty()) {
                                     Text("Chưa có môn nào. Hãy thêm môn mới hoặc nạp từ hệ thống.", style = MaterialTheme.typography.bodySmall, color = Color.Gray, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                                     Spacer(Modifier.height(8.dp))
                                 }
 
-                                FlowRow(modifier = Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    filteredSubjects.forEach { subject ->
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            FilterChip(selected = false, onClick = { activeSubjectDialog = subject }, label = { Text(subject, fontWeight = FontWeight.Bold) }, leadingIcon = { Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(18.dp)) }, colors = FilterChipDefaults.filterChipColors(containerColor = Color.White))
-                                            IconButton(onClick = { deleteSubject = subject }, modifier = Modifier.size(22.dp)) {
-                                                Icon(Icons.Default.Delete, contentDescription = "Xoá", modifier = Modifier.size(14.dp), tint = Color.Red.copy(alpha = 0.6f))
+                                val regularSubjects = filteredSubjects.filter { subject ->
+                                    activeRemarks[subject]?.containsKey("Đ") != true
+                                }
+                                val chips = regularSubjects.toList() + null // null represents "THÊM MÔN"
+                                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    chips.chunked(2).forEach { row ->
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            row.forEach { item ->
+                                                if (item == null) {
+                                                    AssistChip(
+                                                        onClick = { showAddSubjectDialog = true },
+                                                        label = { Text("THÊM MÔN", fontWeight = FontWeight.Bold) },
+                                                        leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                } else {
+                                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                                        FilterChip(
+                                                            selected = false,
+                                                            onClick = { activeSubjectDialog = item },
+                                                            label = { Text(item, fontWeight = FontWeight.Bold) },
+                                                            leadingIcon = { Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                            colors = FilterChipDefaults.filterChipColors(containerColor = Color.White),
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        IconButton(onClick = { deleteSubject = item }, modifier = Modifier.size(22.dp)) {
+                                                            Icon(Icons.Default.Delete, contentDescription = "Xoá", modifier = Modifier.size(14.dp), tint = Color.Red.copy(alpha = 0.6f))
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
-                                    AssistChip(onClick = { showAddSubjectDialog = true }, label = { Text("THÊM MÔN") }, leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp)) })
                                 }
                                 if (deleteSubject != null) {
                                     AlertDialog(
@@ -640,7 +607,7 @@ fun MainScreen(viewModel: ExcelViewModel, onNavigateToPreview: () -> Unit) {
             // Card 3: THƯ VIỆN
             Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)) {
                 Column {
-                    Surface(modifier = Modifier.fillMaxWidth(), color = Color(0xFFE65100)) {
+                    Surface(modifier = Modifier.fillMaxWidth(), color = Color(0xFF2E7D32)) {
                         Text("THƯ VIỆN", modifier = Modifier.padding(12.dp).fillMaxWidth(), textAlign = TextAlign.Center, fontWeight = FontWeight.ExtraBold, color = Color.White, style = MaterialTheme.typography.titleMedium)
                     }
                     Column(modifier = Modifier.padding(16.dp)) {
@@ -673,7 +640,10 @@ fun MainScreen(viewModel: ExcelViewModel, onNavigateToPreview: () -> Unit) {
                                 Spacer(Modifier.width(4.dp))
                                 Text("LƯU VÀO MÁY", fontSize = 11.sp)
                             }
-                            Button(onClick = { showViewLibraries = true }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF673AB7))) {
+                            Button(onClick = { showViewLibraries = true }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp), colors = ButtonDefaults.buttonColors(containerColor = Color(
+                                0xFF2196F3
+                            )
+                            )) {
                                 Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("XEM THƯ VIỆN", fontSize = 11.sp)
@@ -773,95 +743,95 @@ fun MainScreen(viewModel: ExcelViewModel, onNavigateToPreview: () -> Unit) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CommentLibraryTab(viewModel: ExcelViewModel) {
-    val commentLibraries by viewModel.commentLibraries.collectAsState()
-    val selectedCategory by viewModel.selectedCategory.collectAsState()
+    val activeRemarks by viewModel.activeRemarks.collectAsState()
     val context = LocalContext.current
-    val clipboardManager = LocalClipboardManager.current
 
-    var showAddCategory by remember { mutableStateOf(false) }
-    var newCategoryName by remember { mutableStateOf("") }
+    val nlpcSubjects = remember(activeRemarks) {
+        activeRemarks.filter { (_, grades) -> grades.containsKey("Đ") }.keys.toList().sorted()
+    }
+
+    var showAddSubjectDialog by remember { mutableStateOf(false) }
+    var newSubjectName by remember { mutableStateOf("") }
+    var deleteSubject by remember { mutableStateOf<String?>(null) }
+    var activeSubjectDialog by remember { mutableStateOf<String?>(null) }
     var showSeedConfirm by remember { mutableStateOf(false) }
     var seedConfirmText by remember { mutableStateOf("") }
-    var showCategoryComments by remember { mutableStateOf<String?>(null) }
-    var showAddComment by remember { mutableStateOf(false) }
-    var editingCommentIndex by remember { mutableStateOf(-1) }
-    var commentText by remember { mutableStateOf("") }
-    var deleteCategoryName by remember { mutableStateOf<String?>(null) }
-    var deleteCommentInfo by remember { mutableStateOf<Pair<String, Int>?>(null) }
 
     Column(modifier = Modifier.padding(16.dp)) {
-        // Nạp nhận xét hệ thống
-        if (commentLibraries.isEmpty()) {
-            Text("Chưa có thư mục nhận xét nào.", style = MaterialTheme.typography.bodySmall, color = Color.Gray, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        if (nlpcSubjects.isEmpty()) {
+            Text("Chưa có môn NLPC nào.", style = MaterialTheme.typography.bodySmall, color = Color.Gray, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
             Button(onClick = { showSeedConfirm = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF1F8E9), contentColor = Color(0xFF2E7D32)), shape = RoundedCornerShape(8.dp)) {
                 Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("NẠP NHẬN XÉT TỪ HỆ THỐNG", fontWeight = FontWeight.Bold)
+                Text("NẠP MẪU NLPC TỪ HỆ THỐNG", fontWeight = FontWeight.Bold)
             }
         } else {
-            FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                commentLibraries.keys.sorted().forEach { category ->
-                    val count = commentLibraries[category]?.size ?: 0
-                    Surface(
-                        onClick = { showCategoryComments = category },
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.White,
-                        border = BorderStroke(1.dp, Color(0xFF43A047)),
-                        modifier = Modifier.fillMaxWidth(0.47f)
-                    ) {
-                        Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF43A047))
-                            Spacer(Modifier.width(6.dp))
-                            Text(category, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 2)
-                            Text("$count", fontSize = 10.sp, color = Color.Gray)
-                            IconButton(onClick = { deleteCategoryName = category }, modifier = Modifier.size(24.dp)) {
-                                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.Red.copy(alpha = 0.6f))
+            val chips = nlpcSubjects + null // null = "THÊM MÔN"
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                chips.chunked(2).forEach { row ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { item ->
+                            if (item == null) {
+                                AssistChip(
+                                    onClick = { showAddSubjectDialog = true },
+                                    label = { Text("THÊM NLPC", fontWeight = FontWeight.Bold) },
+                                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { activeSubjectDialog = item },
+                                        label = { Text(item, fontWeight = FontWeight.Bold, fontSize = 11.sp) },
+                                        leadingIcon = { Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        colors = FilterChipDefaults.filterChipColors(containerColor = Color.White),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(onClick = { deleteSubject = item }, modifier = Modifier.size(22.dp)) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Xoá", modifier = Modifier.size(14.dp), tint = Color.Red.copy(alpha = 0.6f))
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                AssistChip(onClick = { showAddCategory = true; newCategoryName = "" }, label = { Text("THÊM THƯ MỤC") }, leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp)) })
             }
             Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = { showSeedConfirm = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF2E7D32)), shape = RoundedCornerShape(8.dp)) {
                 Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("NẠP NHẬN XÉT HỆ THỐNG", fontSize = 11.sp)
+                Text("NẠP MẪU NLPC HỆ THỐNG", fontSize = 11.sp)
             }
         }
     }
 
-    // Dialog xác nhận xoá thư mục
-    if (deleteCategoryName != null) {
+    // Dialog thêm môn NLPC
+    if (showAddSubjectDialog) {
         AlertDialog(
-            onDismissRequest = { deleteCategoryName = null },
-            title = { Text("Xoá thư mục") },
-            text = { Text("Xoá thư mục \"${deleteCategoryName}\"? Toàn bộ nhận xét trong thư mục này sẽ bị xoá.") },
-            confirmButton = { Button(onClick = { viewModel.deleteCategory(deleteCategoryName!!); deleteCategoryName = null }) { Text("OK") } },
-            dismissButton = { TextButton(onClick = { deleteCategoryName = null }) { Text("Huỷ") } }
+            onDismissRequest = { showAddSubjectDialog = false },
+            title = { Text("Thêm môn NLPC mới") },
+            text = { OutlinedTextField(value = newSubjectName, onValueChange = { newSubjectName = it }, label = { Text("Tên NLPC") }, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.addSubject(newSubjectName, listOf("T", "Đ", "C"))
+                    newSubjectName = ""
+                    showAddSubjectDialog = false
+                }) { Text("Thêm") }
+            },
+            dismissButton = { TextButton(onClick = { showAddSubjectDialog = false }) { Text("Hủy") } }
         )
     }
 
-    // Dialog xác nhận xoá nhận xét
-    if (deleteCommentInfo != null) {
+    // Dialog xoá môn
+    if (deleteSubject != null) {
         AlertDialog(
-            onDismissRequest = { deleteCommentInfo = null },
-            title = { Text("Xoá nhận xét") },
-            text = { Text("Xoá nhận xét này?") },
-            confirmButton = { Button(onClick = { viewModel.deleteCommentFromCategory(deleteCommentInfo!!.first, deleteCommentInfo!!.second); deleteCommentInfo = null }) { Text("OK") } },
-            dismissButton = { TextButton(onClick = { deleteCommentInfo = null }) { Text("Huỷ") } }
-        )
-    }
-
-    // Dialog thêm thư mục
-    if (showAddCategory) {
-        AlertDialog(
-            onDismissRequest = { showAddCategory = false },
-            title = { Text("Thêm thư mục nhận xét") },
-            text = { OutlinedTextField(value = newCategoryName, onValueChange = { newCategoryName = it }, label = { Text("Tên thư mục") }, modifier = Modifier.fillMaxWidth()) },
-            confirmButton = { Button(onClick = { viewModel.addCategory(newCategoryName); showAddCategory = false }) { Text("Thêm") } },
-            dismissButton = { TextButton(onClick = { showAddCategory = false }) { Text("Hủy") } }
+            onDismissRequest = { deleteSubject = null },
+            title = { Text("Xoá môn NLPC") },
+            text = { Text("Xoá môn \"${deleteSubject}\"? Nhận xét của môn này sẽ bị xoá theo.") },
+            confirmButton = { Button(onClick = { viewModel.deleteSubject(deleteSubject!!); deleteSubject = null }) { Text("OK") } },
+            dismissButton = { TextButton(onClick = { deleteSubject = null }) { Text("Huỷ") } }
         )
     }
 
@@ -869,109 +839,74 @@ fun CommentLibraryTab(viewModel: ExcelViewModel) {
     if (showSeedConfirm) {
         AlertDialog(
             onDismissRequest = { showSeedConfirm = false; seedConfirmText = "" },
-            title = { Text("Nạp nhận xét hệ thống") },
+            title = { Text("Nạp mẫu NLPC") },
             text = {
                 Column {
-                    Text("Hệ thống sẽ nạp các bộ nhận xét chuẩn Thông tư 27. Dữ liệu hiện tại sẽ bị ghi đè!")
+                    Text("Hệ thống sẽ nạp các môn NLPC mẫu (Tự chủ, Giao tiếp, ...) với nhận xét T/Đ/C.")
                     Spacer(Modifier.height(16.dp))
                     Text("Nhập 'ok' để xác nhận:", fontWeight = FontWeight.Bold)
                     OutlinedTextField(value = seedConfirmText, onValueChange = { seedConfirmText = it }, modifier = Modifier.fillMaxWidth(), placeholder = { Text("ok") })
                 }
             },
-            confirmButton = { Button(onClick = { viewModel.seedCommentLibraries(); showSeedConfirm = false; seedConfirmText = "" }, enabled = seedConfirmText.lowercase() == "ok") { Text("Xác nhận") } },
+            confirmButton = { Button(onClick = { viewModel.seedNlpcSubjects(); showSeedConfirm = false; seedConfirmText = "" }, enabled = seedConfirmText.lowercase() == "ok") { Text("Xác nhận") } },
             dismissButton = { TextButton(onClick = { showSeedConfirm = false; seedConfirmText = "" }) { Text("Hủy") } }
         )
     }
 
-    // Dialog xem/sửa nhận xét trong thư mục
-    if (showCategoryComments != null) {
-        val category = showCategoryComments!!
-        val comments = commentLibraries[category] ?: emptyList()
+    // Dialog xem/sửa nhận xét NLPC (T/Đ/C)
+    if (activeSubjectDialog != null) {
+        NlpcRemarkDialog(activeSubjectDialog!!, viewModel, { activeSubjectDialog = null })
+    }
+}
+
+@Composable
+fun NlpcRemarkDialog(subject: String, viewModel: ExcelViewModel, onDismiss: () -> Unit) {
+    val activeRemarks by viewModel.activeRemarks.collectAsState()
+    val subjectRemarks = activeRemarks[subject] ?: emptyMap()
+    var showDeleteSubjectConfirm by remember { mutableStateOf(false) }
+
+    val NLPC_GRADE_T = "T"
+    val NLPC_GRADE_D = "Đ"
+    val NLPC_GRADE_C = "C"
+
+    if (showDeleteSubjectConfirm) {
         AlertDialog(
-            onDismissRequest = {
-                showCategoryComments = null
-                editingCommentIndex = -1
-                commentText = ""
-            },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(category, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    IconButton(onClick = {
-                        val text = clipboardManager.getText()?.text ?: ""
-                        viewModel.pasteCommentsFromClipboard(category, text)
-                        android.widget.Toast.makeText(context, "Đã dán nhận xét từ clipboard!", android.widget.Toast.LENGTH_SHORT).show()
-                    }) {
-                        Icon(Icons.Default.ContentPaste, contentDescription = "Dán")
-                    }
-                }
-            },
-            text = {
-                if (comments.isEmpty()) {
-                    Text("Chưa có nhận xét nào. Nhấn nút + để thêm.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 400.dp)) {
-                        itemsIndexed(comments) { index, comment ->
-                            ListItem(
-                                headlineContent = { Text(comment, fontSize = 13.sp) },
-                                trailingContent = {
-                                    Row {
-                                        IconButton(onClick = {
-                                            editingCommentIndex = index
-                                            commentText = comment
-                                            showAddComment = true
-                                        }, modifier = Modifier.size(32.dp)) {
-                                            Icon(Icons.Default.Edit, contentDescription = "Sửa", modifier = Modifier.size(18.dp))
-                                        }
-                                        IconButton(onClick = {
-                                            deleteCommentInfo = category to index
-                                        }, modifier = Modifier.size(32.dp)) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Xoá", modifier = Modifier.size(18.dp), tint = Color.Red.copy(alpha = 0.7f))
-                                        }
-                                    }
-                                }
-                            )
-                            if (index < comments.lastIndex) HorizontalDivider()
-                        }
-                    }
-                }
-            },
+            onDismissRequest = { showDeleteSubjectConfirm = false },
+            title = { Text("Xóa môn NLPC?") },
+            text = { Text("Bạn có chắc chắn muốn xóa môn $subject khỏi thư viện không?") },
             confirmButton = {
-                Button(onClick = {
-                    showAddComment = true
-                    editingCommentIndex = -1
-                    commentText = ""
-                }) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Thêm nhận xét")
-                }
+                Button(
+                    onClick = {
+                        viewModel.deleteSubject(subject)
+                        showDeleteSubjectConfirm = false
+                        onDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Xóa môn") }
             },
-            dismissButton = { TextButton(onClick = { showCategoryComments = null; editingCommentIndex = -1; commentText = "" }) { Text("Đóng") } }
+            dismissButton = { TextButton(onClick = { showDeleteSubjectConfirm = false }) { Text("Hủy") } }
         )
     }
 
-    // Dialog thêm/sửa nhận xét
-    if (showAddComment && showCategoryComments != null) {
-        val cat = showCategoryComments!!
-        AlertDialog(
-            onDismissRequest = { showAddComment = false; editingCommentIndex = -1; commentText = "" },
-            title = { Text(if (editingCommentIndex >= 0) "Sửa nhận xét" else "Thêm nhận xét") },
-            text = { OutlinedTextField(value = commentText, onValueChange = { commentText = it }, label = { Text("Nội dung") }, modifier = Modifier.fillMaxWidth()) },
-            confirmButton = {
-                Button(onClick = {
-                    if (commentText.isNotBlank()) {
-                        if (editingCommentIndex >= 0) {
-                            viewModel.updateCommentInCategory(cat, editingCommentIndex, commentText)
-                        } else {
-                            viewModel.addCommentToCategory(cat, commentText)
-                        }
-                        showAddComment = false
-                        editingCommentIndex = -1
-                        commentText = ""
-                    }
-                }) { Text(if (editingCommentIndex >= 0) "Lưu" else "Thêm") }
-            },
-            dismissButton = { TextButton(onClick = { showAddComment = false; editingCommentIndex = -1; commentText = "" }) { Text("Hủy") } }
-        )
-    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Nhận xét: $subject", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                IconButton(onClick = { showDeleteSubjectConfirm = true }) {
+                    Icon(Icons.Outlined.DeleteForever, contentDescription = "Xóa môn", tint = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text("Nhận xét được lấy ngẫu nhiên theo xếp loại T/Đ/C.", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                Spacer(modifier = Modifier.height(12.dp))
+                GradeRemarkInput(NLPC_GRADE_T, subjectRemarks[NLPC_GRADE_T] ?: "", Color(0xFF4CAF50), subject, { viewModel.updateRemark(subject, NLPC_GRADE_T, it) }, { viewModel.appendFromClipboard(subject, NLPC_GRADE_T, it) })
+                GradeRemarkInput(NLPC_GRADE_D, subjectRemarks[NLPC_GRADE_D] ?: "", Color(0xFF2196F3), subject, { viewModel.updateRemark(subject, NLPC_GRADE_D, it) }, { viewModel.appendFromClipboard(subject, NLPC_GRADE_D, it) })
+                GradeRemarkInput(NLPC_GRADE_C, subjectRemarks[NLPC_GRADE_C] ?: "", Color(0xFFFF9800), subject, { viewModel.updateRemark(subject, NLPC_GRADE_C, it) }, { viewModel.appendFromClipboard(subject, NLPC_GRADE_C, it) })
+            }
+        },
+        confirmButton = { Button(onClick = onDismiss) { Text("Hoàn tất") } }
+    )
 }

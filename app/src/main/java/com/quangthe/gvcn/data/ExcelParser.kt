@@ -76,7 +76,6 @@ class ExcelParser(private val context: Context) {
 
                     // Fallback: nếu không tìm được data row, dùng keyword detection cũ
                     if (dataStartRow == -1) {
-                        Log.d(TAG, "[$sheetName] Không tìm thấy data row (no-merge), fallback keyword")
                         var headerRowIdx = -1
                         for (rIdx in 0..9) {
                             val row = sheet.getRow(rIdx) ?: continue
@@ -124,8 +123,6 @@ class ExcelParser(private val context: Context) {
                         }
                         columns.add(ColumnHeader(cIdx.toInt(), ExcelUtils.indexToColumnLetter(cIdx.toInt()), text))
                     }
-                    Log.d(TAG, "[$sheetName] dataStart=$dataStartRow header=$headerRowIdx cols=${
-                        columns.joinToString(", ") { "${it.letter}:${it.text}" }}")
                     result.add(SheetHeaders(sheetName, headerRowIdx, columns))
                 }
                 workbook.close()

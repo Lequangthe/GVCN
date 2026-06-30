@@ -22,7 +22,8 @@ data class SheetConfig(
     val nameColumnIndex: Int = -1,
     val scoreColumnIndex: Int = -1, // Cột điểm (KT)
     val gradeColumnIndex: Int = -1, // Cột xếp loại (XL)
-    val remarkColumnIndex: Int = -1
+    val remarkColumnIndex: Int = -1,
+    val nlpcMode: NlpcMode = NlpcMode.NONE
 )
 
 data class StudentRow(
@@ -30,13 +31,15 @@ data class StudentRow(
     val sheetName: String,
     val studentName: String,
     val grade: String,
-    var remark: String,
+    val remark: String,
     val rawCells: List<String> = emptyList()
 )
 
 enum class CellInputType {
     SCORE, GRADE, REMARK, TEXT, NLPC, REMARK_NLPC
 }
+
+enum class NlpcMode { NONE, GRADE, REMARK }
 
 data class ActiveCellState(
     val rowIndex: Int,
@@ -52,10 +55,18 @@ fun detectInputType(col: ColumnHeader, config: SheetConfig?): CellInputType {
     return when {
         ExcelKeywords.GRADE_SCORE.any { t.contains(it) } -> CellInputType.SCORE
         ExcelKeywords.GRADE_XL.any { t.contains(it) } -> CellInputType.GRADE
-        ExcelKeywords.REMARK.any { t.contains(it) } -> CellInputType.REMARK
         ExcelKeywords.REMARK_NLPC.any { t.contains(it) } -> CellInputType.REMARK_NLPC
-        ExcelKeywords.NLPC_SUB_ITEMS.any { t.contains(it) } -> CellInputType.REMARK_NLPC
-        t.contains("nlpc") || t.contains("năng lực") || t.contains("phẩm chất") -> CellInputType.NLPC
+        ExcelKeywords.REMARK.any { t.contains(it) } -> {
+            if (config?.nlpcMode != NlpcMode.NONE) CellInputType.REMARK_NLPC
+            else CellInputType.REMARK
+        }
+        ExcelKeywords.NLPC_SUB_ITEMS.any { t.contains(it) } ||
+        t.contains("nlpc") || t.contains("năng lực") || t.contains("phẩm chất") -> {
+            when (config?.nlpcMode) {
+                NlpcMode.REMARK -> CellInputType.REMARK_NLPC
+                else -> CellInputType.NLPC
+            }
+        }
         col.index == config?.gradeColumnIndex -> CellInputType.GRADE
         col.index == config?.remarkColumnIndex -> CellInputType.REMARK
         else -> CellInputType.TEXT

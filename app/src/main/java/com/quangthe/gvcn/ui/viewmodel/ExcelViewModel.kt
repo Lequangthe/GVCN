@@ -9,23 +9,33 @@ import com.quangthe.gvcn.data.ColumnHeader
 import com.quangthe.gvcn.data.DetectionLog
 import com.quangthe.gvcn.data.ExcelKeywords
 import com.quangthe.gvcn.data.ExcelRepository
+import com.quangthe.gvcn.data.AppMoshi
 import com.quangthe.gvcn.data.ExcelUtils
 import com.quangthe.gvcn.data.FilePreview
+import com.quangthe.gvcn.data.NlpcGradeSessionJson
+import com.quangthe.gvcn.data.NlpcMode
+import com.quangthe.gvcn.data.NlpcStudentJson
+import com.quangthe.gvcn.data.RemarksLibraryJson
+import com.quangthe.gvcn.data.SessionJson
 import com.quangthe.gvcn.data.SheetConfig
 import com.quangthe.gvcn.data.SheetHeaders
+import com.quangthe.gvcn.data.SheetHeadersJson
 import com.quangthe.gvcn.data.StudentRow
+import com.quangthe.gvcn.data.StudentRowJson
 import com.quangthe.gvcn.data.SubjectDetector
 import com.quangthe.gvcn.data.detectInputType
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 
 sealed class ExcelUiState {
     object Idle : ExcelUiState()
@@ -79,26 +89,18 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
     private val _availableSubjects = MutableStateFlow<List<String>>(emptyList())
     val availableSubjects: StateFlow<List<String>> = _availableSubjects.asStateFlow()
 
-    private val _searchQuery = MutableStateFlow("")
-    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+    val filteredSubjects: StateFlow<List<String>> = _availableSubjects
 
-    val filteredSubjects: StateFlow<List<String>> = combine(
-        _availableSubjects, _searchQuery
-    ) { subjects, query ->
-        if (query.isBlank()) subjects
-        else subjects.filter { it.contains(query, ignoreCase = true) }
-    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
-
-    fun setSearchQuery(query: String) {
-        _searchQuery.value = query
-    }
-
-    // === Comment Libraries (NHẬN XÉT NLPC) ===
-    private val _commentLibraries = MutableStateFlow<Map<String, List<String>>>(emptyMap())
-    val commentLibraries: StateFlow<Map<String, List<String>>> = _commentLibraries.asStateFlow()
-
-    private val _selectedCategory = MutableStateFlow<String?>(null)
-    val selectedCategory: StateFlow<String?> = _selectedCategory.asStateFlow()
+    val commentLibraries: StateFlow<Map<String, List<String>>> = _activeRemarks
+        .map { remarks ->
+            remarks.filter { (_, grades) -> grades.containsKey("Đ") }
+                .mapValues { (_, grades) ->
+                    grades.values.flatMap {
+                        it.split("\n").map { s -> s.trim() }.filter { it.isNotEmpty() }
+                    }
+                }
+        }
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyMap())
 
     private val _savedLibraries = MutableStateFlow<List<String>>(emptyList())
     val savedLibraries: StateFlow<List<String>> = _savedLibraries.asStateFlow()
@@ -112,14 +114,11 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
     private val _detectionLogs = MutableStateFlow<List<DetectionLog>>(emptyList())
     val detectionLogs: StateFlow<List<DetectionLog>> = _detectionLogs.asStateFlow()
 
+    private val _snackbarEvent = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val snackbarEvent: SharedFlow<String> = _snackbarEvent.asSharedFlow()
+
     private val _sheetHeaders = MutableStateFlow<Map<String, SheetHeaders>>(emptyMap())
     val sheetHeaders: StateFlow<Map<String, SheetHeaders>> = _sheetHeaders.asStateFlow()
-
-    private val _selectedRowIndex = MutableStateFlow<Int?>(null)
-    val selectedRowIndex: StateFlow<Int?> = _selectedRowIndex.asStateFlow()
-
-    private val _exportedUri = MutableStateFlow<Uri?>(null)
-    val exportedUri: StateFlow<Uri?> = _exportedUri.asStateFlow()
 
     private val _hasSavedSession = MutableStateFlow(false)
     val hasSavedSession: StateFlow<Boolean> = _hasSavedSession.asStateFlow()
@@ -128,8 +127,8 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
         refreshSavedLibraries()
         _hasSavedSession.value = repository.hasSession()
         viewModelScope.launch {
-            repository.loadLastUsedLibrary()?.let { json ->
-                importRemarksFromJson(json)
+            repository.loadLastUsedLibrary()?.let { library ->
+                importRemarks(library)
             }
         }
     }
@@ -171,7 +170,7 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
     fun addClass(name: String) {
         if (name.isBlank()) return
         if (_remarksByClass.value.containsKey(name)) {
-            _uiState.value = ExcelUiState.Error("Lớp \"$name\" đã tồn tại")
+            _uiState.value = ExcelUiState.Error("Lop \"$name\" da ton tai")
             return
         }
         val template = _remarksByClass.value[_activeClass.value]
@@ -239,10 +238,9 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
 
     private fun autoSave() {
         updateAvailableSubjects()
-        val snapshot = exportRemarksJson()
-        Log.d("AutoSave", "activeClass=${_activeClass.value}, classes=${_remarksByClass.value.keys}")
+        val library = buildRemarksLibrary()
         viewModelScope.launch {
-            repository.saveCurrentState(snapshot)
+            repository.saveCurrentState(library)
         }
     }
 
@@ -252,303 +250,128 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
         }
     }
 
-    // === Comment Library CRUD (NHẬN XÉT NLPC tab) ===
-
-    fun selectCategory(name: String?) {
-        _selectedCategory.value = name
-    }
-
-    fun addCategory(name: String) {
-        if (name.isBlank()) return
-        if (_commentLibraries.value.containsKey(name)) {
-            _uiState.value = ExcelUiState.Error("Thư mục \"$name\" đã tồn tại")
-            return
-        }
-        _commentLibraries.update { it + (name to emptyList()) }
-        autoSave()
-    }
-
-    fun deleteCategory(name: String) {
-        _commentLibraries.update { it - name }
-        if (_selectedCategory.value == name) _selectedCategory.value = null
-        autoSave()
-    }
-
-    fun addCommentToCategory(category: String, content: String) {
-        if (content.isBlank()) return
-        _commentLibraries.update { data ->
-            val comments = data[category]?.toMutableList() ?: return@update data
-            comments.add(content.trim())
-            data + (category to comments)
-        }
-        autoSave()
-    }
-
-    fun updateCommentInCategory(category: String, index: Int, content: String) {
-        _commentLibraries.update { data ->
-            val comments = data[category]?.toMutableList() ?: return@update data
-            if (index in comments.indices) {
-                comments[index] = content.trim()
-            }
-            data + (category to comments)
-        }
-        autoSave()
-    }
-
-    fun deleteCommentFromCategory(category: String, index: Int) {
-        _commentLibraries.update { data ->
-            val comments = data[category]?.toMutableList() ?: return@update data
-            if (index in comments.indices) {
-                comments.removeAt(index)
-            }
-            data + (category to comments)
-        }
-        autoSave()
-    }
-
-    fun pasteCommentsFromClipboard(category: String, clipboardText: String) {
-        val lines = clipboardText.split(Regex("[\\n\\r]+")).map { it.trim() }.filter { it.isNotEmpty() }
-        if (lines.isEmpty()) return
-        _commentLibraries.update { data ->
-            val comments = (data[category]?.toMutableList() ?: mutableListOf())
-            comments.addAll(lines)
-            data + (category to comments.distinctBy { it.lowercase() })
-        }
-        autoSave()
-    }
-
-    fun seedCommentLibraries() {
-        val systemData = mapOf(
-            "Nhận xét về năng lực" to listOf(
-                "Có khả năng tự học và tự hoàn thành nhiệm vụ.",
-                "Biết phối hợp tốt với bạn bè trong nhóm.",
-                "Có tư duy sáng tạo, giải quyết vấn đề nhanh.",
-                "Luôn chủ động trong các hoạt động học tập.",
-                "Biết cách lập kế hoạch học tập cá nhân hiệu quả.",
-                "Nắm vững kiến thức và kỹ năng cơ bản.",
-                "Có tiến bộ rõ rệt trong việc tự quản lý thời gian.",
-                "Biết chia sẻ và hỗ trợ bạn bè cùng tiến bộ.",
-                "Có khả năng trình bày ý kiến rõ ràng, mạch lạc.",
-                "Thực hiện tốt các yêu cầu của giáo viên.",
-                "Biết tự đánh giá và sửa lỗi trong học tập.",
-                "Có tinh thần cầu tiến, ham học hỏi.",
-                "Xử lý tình huống linh hoạt trong giờ học.",
-                "Biết vận dụng kiến thức vào thực tế cuộc sống.",
-                "Có ý thức trách nhiệm cao với nhiệm vụ chung."
+    fun seedNlpcSubjects() {
+        val nlpcData = mapOf(
+            "Tu chu va tu hoc" to mapOf(
+                "T" to listOf("Tu giai hoan thanh bai tap ve nha.", "Chu dong tim kiem su tro giup khi can thiet.", "Co thoi quen tu doc sach va tim hieu them.", "Kien tri vuot qua kho khan trong hoc tap.", "Chu dong tham gia phat bieu xay dung bai."),
+                "D" to listOf("Biet chuan bi day du do dung hoc tap.", "Biet tu kiem tra ket qua bai lam cua minh.", "Tu sap xep thoi gian bieu hop ly.", "Biet dat muc tieu hoc tap cho ban than."),
+                "C" to listOf("Can ren thoi quen tu hoc o nha.", "Can chu dong hon trong viec chuan bi bai.")
             ),
-            "Tự chủ và tự học" to listOf(
-                "Tự giác hoàn thành bài tập về nhà.",
-                "Biết chuẩn bị đầy đủ đồ dùng học tập.",
-                "Chủ động tìm kiếm sự trợ giúp khi cần thiết.",
-                "Có thói quen tự đọc sách và tìm hiểu thêm.",
-                "Biết tự kiểm tra kết quả bài làm của mình.",
-                "Kiên trì vượt qua khó khăn trong học tập.",
-                "Tự sắp xếp thời gian biểu hợp lý.",
-                "Biết đặt mục tiêu học tập cho bản thân.",
-                "Chủ động tham gia phát biểu xây dựng bài.",
-                "Có ý thức tự rèn luyện các kỹ năng chưa tốt."
+            "Giao tiep va hop tac" to mapOf(
+                "T" to listOf("Lang nghe va ton trong y kien cua ban.", "Biet cach dien dat y tuong mot cach tu tin.", "Hoa dong, than thien voi tat ca ban be.", "Co ky nang lam viec nhom rat hieu qua.", "Giao tiep lich su, le phep voi thay co."),
+                "D" to listOf("Biet phan cong va thuc hien tot viec nhom.", "San sang giup do ban khi ban gap kho khan.", "Tich cuc dong gop y kien cho nhom.", "Luon niem no va coi mo trong giao tiep."),
+                "C" to listOf("Can manh dan hon khi trinh bay y kien.", "Can ren ky nang lam viec nhom.")
             ),
-            "Giao tiếp và hợp tác" to listOf(
-                "Lắng nghe và tôn trọng ý kiến của bạn.",
-                "Biết cách diễn đạt ý tưởng một cách tự tin.",
-                "Hòa đồng, thân thiện với tất cả bạn bè.",
-                "Biết phân công và thực hiện tốt việc nhóm.",
-                "Giao tiếp lịch sự, lễ phép với thầy cô.",
-                "Sẵn sàng giúp đỡ bạn khi bạn gặp khó khăn.",
-                "Biết thương lượng và giải quyết mâu thuẫn.",
-                "Tích cực đóng góp ý kiến cho nhóm.",
-                "Có kỹ năng làm việc nhóm rất hiệu quả.",
-                "Luôn niềm nở và cởi mở trong giao tiếp."
+            "GQVD va sang tao" to mapOf(
+                "T" to listOf("Co nhieu y tuong moi la trong bai lam.", "Biet cach giai quyet van de bang nhieu cach.", "Tim ra cach giai ngan gon, thong minh.", "Co nang khieu trong viec sang tao do dung.", "Co kha nang quan sat va duc ket tot."),
+                "D" to listOf("Hay dat cau hoi thac mac ve bai hoc.", "Biet lien he kien thuc cu va moi.", "Biet ap dung cong thuc vao bai toan kho.", "Tich cuc tham gia cac tro choi tri tue."),
+                "C" to listOf("Can ren tu duy sang tao hon.", "Can co gang tim nhieu cach giai khac nhau.")
             ),
-            "GQVĐ và sáng tạo" to listOf(
-                "Có nhiều ý tưởng mới lạ trong bài làm.",
-                "Biết cách giải quyết vấn đề bằng nhiều cách.",
-                "Hay đặt câu hỏi thắc mắc về bài học.",
-                "Biết áp dụng công thức vào bài toán khó.",
-                "Có khả năng quan sát và đúc kết tốt.",
-                "Tìm ra cách giải ngắn gọn, thông minh.",
-                "Biết liên hệ kiến thức cũ và mới.",
-                "Tích cực tham gia các trò chơi trí tuệ.",
-                "Có năng khiếu trong việc sáng tạo đồ dùng.",
-                "Biết cách làm mới những nội dung quen thuộc."
+            "Ngon ngu" to mapOf(
+                "T" to listOf("Doc to, ro rang, dien cam cac bai tap doc.", "Viet chu dep, dung mau, giu vo sach.", "Von tu phong phu, giao tiep tu tin.", "Ke chuyen hay, hap dan nguoi nghe.", "Viet doan van mach lac, dung ngu phap."),
+                "D" to listOf("Biet cach dung tu dat cau sinh dong.", "Biet tom tat noi dung chinh cua bai.", "Co kha nang ghi nho tu moi nhanh.", "Biet su dung cac bien phap tu tu co ban."),
+                "C" to listOf("Can ren ky nang doc dien cam.", "Can luyen viet chu dep hon.")
             ),
-            "Nhận xét về năng lực đặc thù" to listOf(
-                "Nổi trội ở các môn khoa học và tự nhiên.",
-                "Có năng khiếu đặc biệt về âm nhạc, mỹ thuật.",
-                "Vận động tốt, tích cực trong giờ thể dục.",
-                "Tiếp thu nhanh các kiến thức về công nghệ.",
-                "Sử dụng thành thạo các thiết bị học tập.",
-                "Có khả năng cảm thụ văn học rất tốt.",
-                "Tư duy logic, tính toán chính xác.",
-                "Yêu thích khám phá thế giới xung quanh.",
-                "Có khả năng quan sát chi tiết rất tốt.",
-                "Thực hiện các thao tác thực hành chuẩn xác."
+            "Tinh toan" to mapOf(
+                "T" to listOf("Thuc hien cac phep tinh nhanh va chinh xac.", "Nam vung bang cuu chuong va cac quy tac.", "Co tu duy nhay ben trong toan hoc.", "Giai duoc cac bai toan do o muc do kho.", "Nhan biet tot cac hinh khoi khong gian."),
+                "D" to listOf("Giai bai toan co loi van mach lac.", "Co ky nang uoc luong ket qua kha tot.", "Biet cach doc va phan tich so lieu.", "Tinh toan can than, it sai sot."),
+                "C" to listOf("Can ren ky nang tinh nham.", "Can on lai bang cuu chuong.")
             ),
-            "Ngôn ngữ" to listOf(
-                "Đọc to, rõ ràng, diễn cảm các bài tập đọc.",
-                "Viết chữ đẹp, đúng mẫu, giữ vở sạch.",
-                "Biết cách dùng từ đặt câu sinh động.",
-                "Vốn từ phong phú, giao tiếp tự tin.",
-                "Kể chuyện hay, hấp dẫn người nghe.",
-                "Biết tóm tắt nội dung chính của bài.",
-                "Viết đoạn văn mạch lạc, đúng ngữ pháp.",
-                "Có khả năng ghi nhớ từ mới nhanh.",
-                "Biết sử dụng các biện pháp tu từ cơ bản.",
-                "Luôn có ý thức rèn luyện kỹ năng viết."
+            "Khoa hoc" to mapOf(
+                "T" to listOf("Yeu thich kham pha thien nhien va vu tru.", "Nho tot cac kien thuc ve moi truong song.", "Tich cuc tham gia cac thi nghiem khoa hoc.", "Biet quan sat va giai thich cac hien tuong.", "Hay tim hieu ve cac phat minh khoa hoc."),
+                "D" to listOf("Co y thuc bao ve moi truong xanh.", "Nam vung cac bo phan cua co the nguoi.", "Co thoi quen ve sinh ca nhan tot.", "Co kien thuc thuc te ve the gioi xung quanh."),
+                "C" to listOf("Can quan sat ky hon cac hien tuong thien nhien.", "Can tich cuc tham gia cac hoat dong kham pha.")
             ),
-            "Tính toán" to listOf(
-                "Thực hiện các phép tính nhanh và chính xác.",
-                "Nắm vững bảng cửu chương và các quy tắc.",
-                "Giải bài toán có lời văn mạch lạc.",
-                "Có kỹ năng ước lượng kết quả khá tốt.",
-                "Nhận biết tốt các hình khối không gian.",
-                "Biết cách đọc và phân tích số liệu.",
-                "Tính toán cẩn thận, ít sai sót.",
-                "Yêu thích các con số và hình học.",
-                "Giải được các bài toán đố ở mức độ khó.",
-                "Có tư duy nhạy bén trong toán học."
+            "Tham mi" to mapOf(
+                "T" to listOf("Ve tranh sinh dong, phoi mau hai hoa.", "Hat dung nhac, dung loi, tu tin bieu dien.", "Sang tao trong cac bai thu cong, cat dan.", "Co doi ban tay kheo leo trong tao hinh.", "Co kha nang cam thu am nhac tot."),
+                "D" to listOf("Biet thuong thuc cai dep trong cuoc song.", "Yeu thich nghe thuat va cac hoat dong van hoa.", "Biet cach trang tri goc hoc tap dep mat.", "Nang no tham gia cac hoi thi van nghe."),
+                "C" to listOf("Can ren ky nang ve va to mau.", "Can manh dan hon khi bieu dien.")
             ),
-            "Khoa học" to listOf(
-                "Yêu thích khám phá thiên nhiên và vũ trụ.",
-                "Nhớ tốt các kiến thức về môi trường sống.",
-                "Tích cực tham gia các thí nghiệm khoa học.",
-                "Có ý thức bảo vệ môi trường xanh.",
-                "Biết quan sát và giải thích các hiện tượng.",
-                "Nắm vững các bộ phận của cơ thể người.",
-                "Có thói quen vệ sinh cá nhân tốt.",
-                "Biết cách chăm sóc cây xanh và vật nuôi.",
-                "Hay tìm hiểu về các phát minh khoa học.",
-                "Có kiến thức thực tế về thế giới xung quanh."
+            "The chat" to mapOf(
+                "T" to listOf("Nhanh nhen, ben bi trong cac bai tap.", "Thuc hien dung cac dong tac the duc.", "Co tinh than dong doi cao trong thi dau.", "The luc tot, luon tran day nang luong.", "Yeu thich van dong va cac tro choi dan gian."),
+                "D" to listOf("Biet cach tu bao ve minh khi van dong.", "Tuan thu nghiem tuc noi quy gio hoc.", "Co ky nang phoi hop tay chan linh hoat.", "Tich cuc tham gia cac cau lac bo the thao."),
+                "C" to listOf("Can tap luyen the duc the thao nhieu hon.", "Can ren su deo dai va ben bi.")
             ),
-            "Thẩm mĩ" to listOf(
-                "Vẽ tranh sinh động, phối màu hài hòa.",
-                "Hát đúng nhạc, đúng lời, tự tin biểu diễn.",
-                "Biết thưởng thức cái đẹp trong cuộc sống.",
-                "Sáng tạo trong các bài thủ công, cắt dán.",
-                "Yêu thích nghệ thuật và các hoạt động văn hóa.",
-                "Có khả năng cảm thụ âm nhạc tốt.",
-                "Biết cách trang trí góc học tập đẹp mắt.",
-                "Năng nổ tham gia các hội thi văn nghệ.",
-                "Có đôi bàn tay khéo léo trong tạo hình.",
-                "Biết nhận xét và trân trọng sản phẩm của bạn."
+            "Cong nghe" to mapOf(
+                "T" to listOf("Su dung dung cu hoc tap an toan, dung cach.", "Tu tay lam duoc cac san pham don gian.", "Lap rap mo hinh ky thuat chinh xac.", "Co tu duy thiet ke va che tao tot.", "Ham hoc hoi cac quy trinh cong nghe."),
+                "D" to listOf("Hieu biet ve cac loai vat lieu thong dung.", "Co y thuc tiet kiem trong thuc hanh.", "Thich tim hieu ve cac may moc co khi.", "Biet cach bao quan do dung ca nhan."),
+                "C" to listOf("Can thuc hanh nhieu hon de kheo tay.", "Can chu y an toan khi su dung dung cu.")
             ),
-            "Thể chất" to listOf(
-                "Nhanh nhẹn, bền bỉ trong các bài tập.",
-                "Thực hiện đúng các động tác thể dục.",
-                "Yêu thích vận động và các trò chơi dân gian.",
-                "Có tinh thần đồng đội cao trong thi đấu.",
-                "Biết cách tự bảo vệ mình khi vận động.",
-                "Thể lực tốt, luôn tràn đầy năng lượng.",
-                "Tuân thủ nghiêm túc nội quy giờ học.",
-                "Có kỹ năng phối hợp tay chân linh hoạt.",
-                "Tích cực tham gia các câu lạc bộ thể thao.",
-                "Biết rèn luyện thân thể hàng ngày."
+            "Tin hoc" to mapOf(
+                "T" to listOf("Thao tac chuot va ban phim thanh thao.", "Su dung duoc cac phan mem hoc tap co ban.", "Tiep thu nhanh cac khai niem ve lap trinh.", "Yeu thich kham pha cac ung dung moi.", "Thuc hien tot cac bai tap ve tren may."),
+                "D" to listOf("Co y thuc bao ve may tinh va du lieu.", "Biet cach tim kiem thong tin don gian.", "Biet cach tat mo may dung quy trinh.", "Co ky nang soan thao van ban co ban."),
+                "C" to listOf("Can ren thao tac su dung may tinh.", "Can tap go ban phim nhanh hon.")
             ),
-            "Công nghệ" to listOf(
-                "Sử dụng dụng cụ học tập an toàn, đúng cách.",
-                "Hiểu biết về các loại vật liệu thông dụng.",
-                "Tự tay làm được các sản phẩm đơn giản.",
-                "Có ý thức tiết kiệm trong thực hành.",
-                "Thích tìm hiểu về các máy móc cơ khí.",
-                "Lắp ráp mô hình kỹ thuật chính xác.",
-                "Biết cách bảo quản đồ dùng cá nhân.",
-                "Có tư duy thiết kế và chế tạo tốt.",
-                "Ham học hỏi các quy trình công nghệ.",
-                "Biết vận dụng kiến thức vào việc nhà."
+            "Yeu nuoc" to mapOf(
+                "T" to listOf("Kinh trong cac anh hung dan toc.", "Yeu quy va tu hao ve que huong minh.", "Tich cuc tham gia cac hoat dong cong dong.", "Thuoc long cac bai hat ve to quoc.", "Thich tim hieu ve lich su van hoa Viet."),
+                "D" to listOf("Co y thuc bao ve danh lam thang canh.", "Co hanh dong thiet thuc bao ve moi truong.", "Ton trong quoc ky va quoc ca.", "Biet tran trong cac gia tri truyen thong."),
+                "C" to listOf("Can tim hieu them ve lich su dan toc.", "Can tich cuc tham gia cac hoat dong cong dong.")
             ),
-            "Tin học" to listOf(
-                "Thao tác chuột và bàn phím thành thạo.",
-                "Sử dụng được các phần mềm học tập cơ bản.",
-                "Có ý thức bảo vệ máy tính và dữ liệu.",
-                "Biết cách tìm kiếm thông tin đơn giản.",
-                "Tiếp thu nhanh các khái niệm về lập trình.",
-                "Yêu thích khám phá các ứng dụng mới.",
-                "Thực hiện tốt các bài tập vẽ trên máy.",
-                "Biết cách tắt mở máy đúng quy trình.",
-                "Có kỹ năng soạn thảo văn bản cơ bản.",
-                "Luôn tò mò về sự phát triển của công nghệ."
+            "Nhan ai" to mapOf(
+                "T" to listOf("Biet tha loi va cam thong cho ban.", "Thuong xuyen giup do nguoi gap kho khan.", "Ton trong su khac biet cua moi nguoi.", "Biet lang nghe va thau hieu tam tu ban.", "Luon mang lai niem vui cho moi nguoi xung quanh."),
+                "D" to listOf("Tich cuc tham gia cac phong trao tu thien.", "Luon yeu thuong va cham soc dong vat.", "Biet noi loi cam on va xin loi dung luc.", "Hanh xu lich thiep, van minh."),
+                "C" to listOf("Can quan tam va chia se voi ban be nhieu hon.", "Can ren thoi quen giup do moi nguoi.")
             ),
-            "Nhận xét về phẩm chất" to listOf(
-                "Luôn trung thực, thẳng thắn trong học tập.",
-                "Lễ phép với người lớn, hòa nhã với bạn.",
-                "Có ý thức bảo vệ của công và môi trường.",
-                "Biết quan tâm và giúp đỡ mọi người.",
-                "Chăm chỉ, chịu khó trong mọi công việc.",
-                "Có trách nhiệm cao với nhiệm vụ được giao.",
-                "Luôn đúng giờ và chấp hành tốt nội quy.",
-                "Có tấm lòng nhân ái, biết sẻ chia.",
-                "Yêu gia đình, thầy cô và bạn bè.",
-                "Sống giản dị, ngăn nắp và sạch sẽ."
+            "Cham chi" to mapOf(
+                "T" to listOf("Can cu trong hoc tap va ren luyen.", "Luon co gang hoan thanh viec kho.", "Ham hoc hoi va tim hieu kien thuc moi.", "Kien tri tap luyen the duc the thao.", "Tu giac tham gia cac hoat dong cua truong."),
+                "D" to listOf("Cham soc tot cho cac do dung ca nhan.", "Tich cuc lam viec nha giup cha me.", "Co thoi quen doc sach moi ngay.", "Luon co y thuc tu vuon len."),
+                "C" to listOf("Can cham chi va co gang hon trong hoc tap.", "Can hoan thanh day du bai tap o nha.")
             ),
-            "Yêu nước" to listOf(
-                "Kính trọng các anh hùng dân tộc.",
-                "Yêu quý và tự hào về quê hương mình.",
-                "Tích cực tham gia các hoạt động cộng đồng.",
-                "Có ý thức bảo vệ danh lam thắng cảnh.",
-                "Thuộc lòng các bài hát về tổ quốc.",
-                "Thích tìm hiểu về lịch sử văn hóa Việt.",
-                "Có hành động thiết thực bảo vệ môi trường.",
-                "Tôn trọng quốc kỳ và quốc ca.",
-                "Luôn mong muốn đóng góp cho quê hương.",
-                "Biết trân trọng các giá trị truyền thống."
+            "Trung thuc" to mapOf(
+                "T" to listOf("Khong quay cop, khong chep bai ban.", "Biet nhan loi khi minh lam sai.", "Luon noi dung su that trong moi viec.", "Bao ve le phai va su cong bang.", "That tha trong viec tu danh gia ban than."),
+                "D" to listOf("Khong tu y lay do cua nguoi khac.", "Song phang va cong bang voi moi nguoi.", "Giup dung loi hua voi thay co va ban be.", "Tra lai do roi cho nguoi bi mat."),
+                "C" to listOf("Can ren tinh trung thuc trong kiem tra.", "Can dung cam nhan loi khi lam sai.")
             ),
-            "Nhân ái" to listOf(
-                "Biết tha lỗi và cảm thông cho bạn.",
-                "Thường xuyên giúp đỡ người gặp khó khăn.",
-                "Tôn trọng sự khác biệt của mỗi người.",
-                "Biết lắng nghe và thấu hiểu tâm tư bạn.",
-                "Tích cực tham gia các phong trào từ thiện.",
-                "Luôn yêu thương và chăm sóc động vật.",
-                "Biết nói lời cảm ơn và xin lỗi đúng lúc.",
-                "Hành xử lịch thiệp, văn minh.",
-                "Luôn mang lại niềm vui cho mọi người xung quanh.",
-                "Biết trân trọng tình bạn và tình thầy trò."
+            "Trach nhiem" to mapOf(
+                "T" to listOf("Hoan thanh tot nhiem vu duoc giao pho.", "Co tinh than tu quan rat tot.", "Co y thuc xay dung tap the vung manh.", "San sang nhan nhiem vu kho khan.", "Chiu trach nhiem ve hanh vi cua ban than."),
+                "D" to listOf("Co y thuc bao ve ve sinh lop hoc.", "Tu giac chap hanh luat giao thong.", "Biet tiet kiem dien, nuoc trong truong.", "Nhac nho ban be cung thuc hien noi quy."),
+                "C" to listOf("Can ren tinh tu giac va trach nhiem.", "Can hoan thanh nhiem vu duoc giao day du.")
             ),
-            "Chăm chỉ" to listOf(
-                "Cần cù trong học tập và rèn luyện.",
-                "Chưa bao giờ bỏ bê bài vở.",
-                "Luôn cố gắng hoàn thành việc khó.",
-                "Tích cực làm việc nhà giúp cha mẹ.",
-                "Chăm sóc tốt cho các đồ dùng cá nhân.",
-                "Ham học hỏi và tìm hiểu kiến thức mới.",
-                "Kiên trì tập luyện thể dục thể thao.",
-                "Tự giác tham gia các hoạt động của trường.",
-                "Luôn có ý thức tự vươn lên.",
-                "Có thói quen đọc sách mỗi ngày."
+            "Nhan xet chung ve nang luc" to mapOf(
+                "T" to listOf("Nang luc noi bat, vuot troi so voi yeu cau.", "The hien nang luc tot o hau het cac linh vuc.", "Co nang luc hoc tap va van dung kien thuc linh hoat.", "Phat trien nang luc toan dien, dang khen ngoi.", "Nang luc vuot troi, co to chat lanh dao."),
+                "D" to listOf("Dap ung tot yeu cau ve nang luc hoc tap.", "Co nang luc, biet van dung kien thuc co ban.", "Hoan thanh cac nhiem vu hoc tap o muc kha.", "Nang luc dat yeu cau, can phat huy them."),
+                "C" to listOf("Nang luc con han che, can ren luyen them.", "Can co gang nhieu hon de dap ung yeu cau.", "Nang luc chua dat, can co ke hoach phu dao.")
             ),
-            "Trung thực" to listOf(
-                "Không quay cóp, không chép bài bạn.",
-                "Biết nhận lỗi khi mình làm sai.",
-                "Luôn nói đúng sự thật trong mọi việc.",
-                "Không tự ý lấy đồ của người khác.",
-                "Sòng phẳng và công bằng với mọi người.",
-                "Giữ đúng lời hứa với thầy cô và bạn bè.",
-                "Bảo vệ lẽ phải và sự công bằng.",
-                "Trả lại đồ rơi cho người bị mất.",
-                "Thật thà trong việc tự đánh giá bản thân.",
-                "Được mọi người tin tưởng và yêu quý."
+            "Nhan xet chung ve nang luc dac thu" to mapOf(
+                "T" to listOf("Co nang khieu dac biet o mon hoc yeu thich.", "The hien tu duy vuot troi o cac mon dac thu.", "Kha nang cam thu va sang tao nghe thuat tot.", "Co to chat the thao va nang khieu van dong.", "Xuat sac trong cac linh vuc nang khieu."),
+                "D" to listOf("Hoan thanh tot cac mon hoc dac thu.", "Co hung thu va tien bo o cac mon nang khieu.", "Tham gia tich cuc cac hoat dong nghe thuat, the thao.", "Co kha nang phat trien nang khieu neu duoc boi duong."),
+                "C" to listOf("Can ren luyen them cac mon nang khieu.", "Chua co hung thu ro ret voi cac mon dac thu.", "Can khuyen khich tham gia cac hoat dong ngoai gio.")
             ),
-            "Trách nhiệm" to listOf(
-                "Hoàn thành tốt nhiệm vụ được giao phó.",
-                "Có ý thức bảo vệ vệ sinh lớp học.",
-                "Tự giác chấp hành luật giao thông.",
-                "Biết tiết kiệm điện, nước trong trường.",
-                "Có tinh thần tự quản rất tốt.",
-                "Nhắc nhở bạn bè cùng thực hiện nội quy.",
-                "Biết bảo quản sách vở và đồ dùng.",
-                "Sẵn sàng nhận nhiệm vụ khó khăn.",
-                "Có ý thức xây dựng tập thể vững mạnh.",
-                "Chịu trách nhiệm về hành vi của bản thân."
+            "Nhan xet chung ve pham chat" to mapOf(
+                "T" to listOf("Pham chat tot, guong mau trong moi hoat dong.", "Luon trung thuc, trach nhiem va nhan ai voi moi nguoi.", "Co y thuc ky luat cao, tam guong cho ban be noi theo.", "Song co ly tuong, biet yeu thuong va se chia.", "Pham chat dao duc xuat sac, rat dang tu hao."),
+                "D" to listOf("Co pham chat dao duc tot, biet dung sai.", "Chap hanh noi quy truong lop nghiem tuc.", "Biet quan tam va giup do ban be xung quanh.", "Trung thuc va co trach nhiem voi viec duoc giao."),
+                "C" to listOf("Can ren luyen them ve y thuc ky luat.", "Can dieu chinh hanh vi de hoa dong voi tap the.", "Can ren tinh trung thuc va tinh than trach nhiem.")
             )
         )
-        _commentLibraries.value = systemData
+        val targetClass = _activeClass.value.ifBlank {
+            val key = _remarksByClass.value.keys.firstOrNull() ?: "Mac dinh"
+            if (key == "Mac dinh" && !_remarksByClass.value.containsKey("Mac dinh")) {
+                _remarksByClass.value = mapOf("Mac dinh" to mapOf("HK1" to emptyMap()))
+            }
+            key
+        }
+        val targetSemester = _activeSemester.value.ifBlank { "HK1" }
+        _remarksByClass.update { data ->
+            val classData = data.toMutableMap()
+            val semData = (classData[targetClass] ?: emptyMap()).toMutableMap()
+            val existing = (semData[targetSemester] ?: emptyMap()).toMutableMap()
+            nlpcData.forEach { (subject, grades) ->
+                existing[subject] = grades.mapValues { (_, list) -> list.joinToString("\n") }
+            }
+            semData[targetSemester] = existing
+            classData[targetClass] = semData
+            classData
+        }
+        _activeSemester.value = targetSemester
+        if (targetClass.isNotBlank()) _activeClass.value = targetClass
+        syncActiveRemarks()
         autoSave()
     }
 
     fun saveLibraryToApp() {
         val name = _libraryName.value.trim()
         if (name.isBlank()) {
-            _uiState.value = ExcelUiState.Error("Vui lòng nhập tên thư viện")
+            _uiState.value = ExcelUiState.Error("Vui long nhap ten thu vien")
             return
         }
         val hasContent = _remarksByClass.value.values.any { semesters ->
@@ -559,28 +382,36 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
             }
         }
         if (!hasContent) {
-            _uiState.value = ExcelUiState.Error("Không có nhận xét nào để lưu")
+            _uiState.value = ExcelUiState.Error("Khong co nhan xet nao de luu")
             return
         }
         viewModelScope.launch {
-            val existing = repository.getSavedLibraryNames()
-            if (name in existing) {
-                _uiState.value = ExcelUiState.Error("Thư viện \"$name\" đã tồn tại. Hãy đặt tên khác hoặc xoá thư viện cũ.")
-                return@launch
+            try {
+                val existing = repository.getSavedLibraryNames()
+                if (name in existing) {
+                    _uiState.value = ExcelUiState.Error("Thu vien \"$name\" da ton tai. Hay dat ten khac hoac xoa thu vien cu.")
+                    return@launch
+                }
+                val library = buildRemarksLibrary()
+                repository.saveLibraryLocally(_libraryName.value, library)
+                refreshSavedLibraries()
+                _uiState.value = ExcelUiState.Success("Da luu thu vien \"$name\"")
+            } catch (e: Exception) {
+                _uiState.value = ExcelUiState.Error("Loi khi luu thu vien: ${e.message}")
             }
-            val json = exportRemarksJson()
-            repository.saveLibraryLocally(_libraryName.value, json)
-            refreshSavedLibraries()
-            _uiState.value = ExcelUiState.Success("Đã lưu thư viện \"$name\"")
         }
     }
 
     fun loadLibraryFromApp(name: String) {
         viewModelScope.launch {
-            val json = repository.loadLibraryLocally(name)
-            if (json != null) {
-                importRemarksFromJson(json)
-                autoSave()
+            try {
+                val library = repository.loadLibraryLocally(name)
+                if (library != null) {
+                    importRemarks(library)
+                    autoSave()
+                }
+            } catch (e: Exception) {
+                _uiState.value = ExcelUiState.Error("Loi khi tai thu vien: ${e.message}")
             }
         }
     }
@@ -596,19 +427,12 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
         _libraryName.value = name 
         autoSave()
     }
-    fun updateTeacherName(name: String) { 
-        _teacherName.value = name 
-        autoSave()
-    }
-
     fun getAvailableSampleSubjects(): List<String> =
         repository.getSampleBank().keys.toList().sorted()
 
-    fun loadSampleSubjects() = loadSampleSubjects(getAvailableSampleSubjects().toSet())
-
     fun loadSampleSubjects(selectedSubjects: Set<String>) {
         if (selectedSubjects.isEmpty()) {
-            _uiState.value = ExcelUiState.Error("Chưa chọn môn nào")
+            _uiState.value = ExcelUiState.Error("Chua chon mon nao")
             return
         }
         val sampleBank = repository.getSampleBank()
@@ -641,12 +465,12 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
         val parts = listOfNotNull(
             clazz.ifBlank { null },
             sem.takeIf { it.isNotBlank() },
-            if (count > 0) "${count}môn" else null
+            if (count > 0) "${count}mon" else null
         )
         return if (parts.isNotEmpty()) parts.joinToString("_") else _libraryName.value
     }
 
-    fun addSubject(subject: String) {
+    fun addSubject(subject: String, gradeValues: List<String> = ExcelKeywords.GRADE_VALUES) {
         if (subject.isBlank()) return
         updateRemarksByClass { data ->
             val clazz = _activeClass.value
@@ -655,7 +479,7 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
             val classData = data[clazz]?.toMutableMap() ?: mutableMapOf()
             val semData = classData[semester]?.toMutableMap() ?: mutableMapOf()
             if (!semData.containsKey(subject)) {
-                semData[subject] = ExcelKeywords.GRADE_VALUES.associateWith { "" }
+                semData[subject] = gradeValues.associateWith { "" }
             }
             classData[semester] = semData
             data + (clazz to classData)
@@ -726,93 +550,85 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
         _selectedFileName.value = fileName
         _inputUri.value = uri
         viewModelScope.launch {
-            val names = repository.getSheetNames(uri)
-            _sheetNames.value = names
+            try {
+                val names = repository.getSheetNames(uri)
+                _sheetNames.value = names
 
-            val headers = repository.extractHeaders(uri)
-            _sheetHeaders.value = headers.associateBy { it.sheetName }
-            headers.forEach { sh ->
-                Log.d("Headers", "Sheet [${sh.sheetName}] (row ${sh.headerRow}): ${
-                    sh.columns.joinToString(", ") { "${it.letter}:${it.text}" }
-                }")
+                val headers = repository.extractHeaders(uri)
+                _sheetHeaders.value = headers.associateBy { it.sheetName }
+
+                val (_, logs) = repository.parseExcelForPreview(uri, emptyMap(), emptyMap())
+                _detectionLogs.value = logs
+
+                val initialMapping = names.associateWith { name ->
+                    val log = logs.find { it.sheetName == name }
+                    val headerInfo = headers.find { it.sheetName == name }
+                    val subject = SubjectDetector.detect(name)
+
+                    val startRow = log?.headerRow?.let { it + 1 } ?: 8
+
+                    val scoreColIdx = headerInfo?.columns?.firstOrNull { col ->
+                        val nc = ExcelUtils.norm(col.text)
+                        ExcelKeywords.GRADE_SCORE.any { nc.contains(it) }
+                    }?.index ?: -1
+
+                    val gradeColIdx = headerInfo?.columns?.firstOrNull { col ->
+                        val nc = ExcelUtils.norm(col.text)
+                        ExcelKeywords.GRADE_XL.any { nc.contains(it) }
+                    }?.index ?: -1
+
+                    val nameColIdx = headerInfo?.columns?.firstOrNull { col ->
+                        val raw = col.text.trim().lowercase()
+                        raw.contains("ho va ten") || raw.contains("ho ten")
+                    }?.index ?: -1
+
+                    val remarkColIdx = headerInfo?.columns?.firstOrNull { col ->
+                        val nc = ExcelUtils.norm(col.text)
+                        nc.contains("nhan xet")
+                    }?.index ?: -1
+
+                    val scoreCol = if (scoreColIdx >= 0) ExcelUtils.indexToColumnLetter(scoreColIdx) else (log?.ktCol ?: "F")
+                    val gradeCol = if (gradeColIdx >= 0) ExcelUtils.indexToColumnLetter(gradeColIdx) else (log?.xlCol ?: "G")
+                    val remarkCol = if (remarkColIdx >= 0) ExcelUtils.indexToColumnLetter(remarkColIdx) else (log?.remarkCol ?: "E")
+                    val nameCol = if (nameColIdx >= 0) ExcelUtils.indexToColumnLetter(nameColIdx) else (log?.nameCol ?: "C")
+
+                    val hasNlpcNhanXetColumn = headerInfo?.columns?.any { col ->
+                        val nc = ExcelUtils.norm(col.text)
+                        nc.contains("nhan xet") && ExcelKeywords.NLPC_SUB_ITEMS.any { nc.contains(it) }
+                    } ?: false
+                    val subItemCount = headerInfo?.columns?.count { col ->
+                        val nc = ExcelUtils.norm(col.text)
+                        ExcelKeywords.NLPC_SUB_ITEMS.any { nc.contains(it) }
+                    } ?: 0
+                    val nlpcMode = when {
+                        hasNlpcNhanXetColumn -> NlpcMode.REMARK
+                        subItemCount >= 2 -> NlpcMode.GRADE
+                        else -> NlpcMode.NONE
+                    }
+
+                    SheetConfig(
+                        subject = subject,
+                        startRow = startRow,
+                        startColumnLetter = scoreCol,
+                        remarkColumnLetter = remarkCol,
+                        nameColumnLetter = nameCol,
+                        nameColumnIndex = nameColIdx,
+                        scoreColumnIndex = scoreColIdx,
+                        gradeColumnIndex = gradeColIdx,
+                        remarkColumnIndex = remarkColIdx,
+                        nlpcMode = nlpcMode
+                    )
+                }
+                _sheetMapping.value = initialMapping
+            } catch (e: Exception) {
+                _uiState.value = ExcelUiState.Error("Loi khi doc file: ${e.message}")
             }
-
-            // Tự động nhận diện cấu hình ban đầu
-            val (_, logs) = repository.parseExcelForPreview(uri, emptyMap(), emptyMap())
-            _detectionLogs.value = logs
-
-            val initialMapping = names.associateWith { name ->
-                val log = logs.find { it.sheetName == name }
-                val headerInfo = headers.find { it.sheetName == name }
-                val subject = SubjectDetector.detect(name)
-
-                val startRow = log?.headerRow?.let { it + 1 } ?: 8
-                
-                // Nhận diện cột Score (Điểm) và Grade (Xếp loại)
-                val scoreColIdx = headerInfo?.columns?.firstOrNull { col ->
-                    val nc = ExcelUtils.norm(col.text)
-                    ExcelKeywords.GRADE_SCORE.any { nc.contains(it) }
-                }?.index ?: -1
-                
-                val gradeColIdx = headerInfo?.columns?.firstOrNull { col ->
-                    val nc = ExcelUtils.norm(col.text)
-                    ExcelKeywords.GRADE_XL.any { nc.contains(it) }
-                }?.index ?: -1
-                
-                val nameColIdx = headerInfo?.columns?.firstOrNull { col ->
-                    val raw = col.text.trim().lowercase()
-                    raw.contains("họ và tên") || raw.contains("họ tên")
-                }?.index ?: -1
-
-                val remarkColIdx = headerInfo?.columns?.firstOrNull { col ->
-                    val nc = ExcelUtils.norm(col.text)
-                    nc.contains("nhận xét")
-                }?.index ?: -1
-                
-                val scoreCol = if (scoreColIdx >= 0) ExcelUtils.indexToColumnLetter(scoreColIdx) else (log?.ktCol ?: "F")
-                val gradeCol = if (gradeColIdx >= 0) ExcelUtils.indexToColumnLetter(gradeColIdx) else (log?.xlCol ?: "G")
-                val remarkCol = if (remarkColIdx >= 0) ExcelUtils.indexToColumnLetter(remarkColIdx) else (log?.remarkCol ?: "E")
-                val nameCol = if (nameColIdx >= 0) ExcelUtils.indexToColumnLetter(nameColIdx) else (log?.nameCol ?: "C")
-
-                SheetConfig(
-                    subject = subject,
-                    startRow = startRow,
-                    startColumnLetter = scoreCol, // Cột điểm
-                    remarkColumnLetter = remarkCol,
-                    nameColumnLetter = nameCol,
-                    nameColumnIndex = nameColIdx,
-                    scoreColumnIndex = scoreColIdx,
-                    gradeColumnIndex = gradeColIdx,
-                    remarkColumnIndex = remarkColIdx
-                )
-            }
-            _sheetMapping.value = initialMapping
-        }
-    }
-
-    fun updateSheetSubject(sheetName: String, subject: String) {
-        _sheetMapping.update { current ->
-            val config = current[sheetName] ?: SheetConfig(subject, 8, "F", "E")
-            current + (sheetName to config.copy(subject = subject))
-        }
-    }
-
-    fun updateSheetConfig(sheetName: String, startRow: Int, startCol: String, remarkCol: String, nameCol: String, name2Col: String = "") {
-        _sheetMapping.update { current ->
-            val config = current[sheetName] ?: SheetConfig("Toán", 8, "F", "E", "B", "")
-            current + (sheetName to config.copy(
-                startRow = startRow, 
-                startColumnLetter = startCol, 
-                remarkColumnLetter = remarkCol,
-                nameColumnLetter = nameCol,
-                name2ColumnLetter = name2Col
-            ))
         }
     }
 
     fun updateSheetConfigWithIndices(sheetName: String, startRow: Int, nameColIdx: Int, gradeColIdx: Int, remarkColIdx: Int) {
         _sheetMapping.update { current ->
-            val config = current[sheetName] ?: SheetConfig("Toán", startRow, "F", "E", "B", "")
+            val config = current[sheetName] ?: SheetConfig("Toan", startRow, "F", "E", "B", "")
             current + (sheetName to config.copy(
                 startRow = startRow,
                 nameColumnIndex = nameColIdx,
@@ -824,8 +640,6 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
             ))
         }
     }
-
-    fun getAvailableSubjects() = _activeRemarks.value.keys.toList().sorted()
 
     fun parseToPreview(uri: Uri) {
         viewModelScope.launch {
@@ -840,82 +654,13 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
                 _detectionLogs.value = logs
                 
                 if (rows.isEmpty()) {
-                    _uiState.value = ExcelUiState.Error("Không tìm thấy dữ liệu học sinh. Vui lòng kiểm tra lại cấu hình cột/dòng và tên Sheet.")
+                    _uiState.value = ExcelUiState.Error("Khong tim thay du lieu hoc sinh. Vui long kiem tra lai cau hinh cot/dong va ten Sheet.")
                 } else {
                     _tableRows.value = rows
                     _uiState.value = ExcelUiState.Idle
                 }
             } catch (e: Exception) {
-                _uiState.value = ExcelUiState.Error("Lỗi khi đọc file: ${e.message}")
-                Log.e("ExcelViewModel", "Lỗi parse", e)
-            }
-        }
-    }
-
-    fun randomizeRow(rowIndex: Int, sheetName: String) {
-        val currentRow = _tableRows.value.find { it.rowIndex == rowIndex && it.sheetName == sheetName } ?: return
-        if (currentRow.grade.isEmpty()) return
-        
-        val sheetConfig = _sheetMapping.value[sheetName] ?: return
-        val subject = sheetConfig.subject
-        val subjectBank = _activeRemarks.value[subject]?.mapValues { (_, text) ->
-            text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-        }
-        val remarkList = subjectBank?.get(currentRow.grade)
-        if (!remarkList.isNullOrEmpty()) {
-            val newRemark = remarkList.random()
-            _tableRows.update { rows ->
-                rows.map {
-                    if (it.rowIndex == rowIndex && it.sheetName == sheetName) {
-                        val updatedCells = it.rawCells.toMutableList()
-                        val rcIdx = sheetConfig.remarkColumnIndex
-                        if (rcIdx in updatedCells.indices) updatedCells[rcIdx] = newRemark
-                        it.copy(remark = newRemark, rawCells = updatedCells.toList())
-                    } else it
-                }
-            }
-            _selectedRowIndex.value = rowIndex
-        }
-    }
-
-    fun randomizeAll(sheetName: String? = null) {
-        _tableRows.update { rows ->
-            rows.map { row ->
-                if (sheetName != null && row.sheetName != sheetName) return@map row
-
-                val sheetConfig = _sheetMapping.value[row.sheetName]
-                val subject = sheetConfig?.subject
-                val subjectBank = _activeRemarks.value[subject]?.mapValues { (_, text) ->
-                    text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-                }
-                val remarkList = subjectBank?.get(row.grade)
-                if (!remarkList.isNullOrEmpty()) {
-                    val newRemark = remarkList.random()
-                    val updatedCells = row.rawCells.toMutableList()
-                    val rcIdx = sheetConfig?.remarkColumnIndex ?: -1
-                    if (rcIdx in updatedCells.indices) updatedCells[rcIdx] = newRemark
-                    row.copy(remark = newRemark, rawCells = updatedCells.toList())
-                } else {
-                    row
-                }
-            }
-        }
-    }
-
-    fun updateStudentGrade(rowIndex: Int, sheetName: String, newGrade: String) {
-        _tableRows.update { rows ->
-            rows.map { 
-                if (it.rowIndex == rowIndex && it.sheetName == sheetName) {
-                    // Cập nhật xếp loại mới và tự động random nhận xét luôn
-                    val sheetConfig = _sheetMapping.value[sheetName]
-                    val subject = sheetConfig?.subject
-                    val subjectBank = _activeRemarks.value[subject]?.mapValues { (_, text) ->
-                        text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-                    }
-                    val remarkList = subjectBank?.get(newGrade)
-                    val newRemark = remarkList?.randomOrNull() ?: ""
-                    it.copy(grade = newGrade, remark = newRemark)
-                } else it 
+                _uiState.value = ExcelUiState.Error("Loi khi doc file: ${e.message}")
             }
         }
     }
@@ -937,7 +682,6 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
                     if (colIndex == config.gradeColumnIndex) updatedGrade = newValue
                     if (colIndex == config.remarkColumnIndex) updatedRemark = newValue
 
-                    // Tự động xếp loại khi nhập điểm (SCORE)
                     val colHeader = _sheetHeaders.value[sheetName]?.columns?.find { it.index == colIndex }
                     val isScoreCol = (config.scoreColumnIndex == colIndex) || 
                                      (colHeader?.let { detectInputType(it, config) == CellInputType.SCORE } ?: false)
@@ -962,7 +706,6 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
                             updated[targetGradeIdx] = autoGrade
                             updatedGrade = autoGrade
                             
-                            // Tự động điền nhận xét nếu cột nhận xét đang trống
                             var targetRemarkIdx = config.remarkColumnIndex
                             if (targetRemarkIdx < 0) {
                                 targetRemarkIdx = _sheetHeaders.value[sheetName]?.columns?.firstOrNull { 
@@ -1024,84 +767,64 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
         }
     }
 
-    fun pasteColumn(sheetName: String, colIndex: Int, clipboardText: String) {
-        val lines = clipboardText.lines().filter { it.isNotBlank() }
-        if (lines.isEmpty()) return
-        _tableRows.update { rows ->
-            val targetRows = rows.filter { it.sheetName == sheetName }
-            rows.map { row ->
-                if (row.sheetName != sheetName) return@map row
-                val pos = targetRows.indexOfFirst { it.rowIndex == row.rowIndex && it.sheetName == row.sheetName }
-                if (pos < 0 || pos >= lines.size) return@map row
-                val cells = row.rawCells.toMutableList()
-                while (cells.size <= colIndex) cells.add("")
-                cells[colIndex] = lines[pos]
-                
-                val config = _sheetMapping.value[sheetName]
-                var updatedGrade = row.grade
-                var updatedRemark = row.remark
-                if (config?.gradeColumnIndex == colIndex) updatedGrade = cells[colIndex]
-                if (config?.remarkColumnIndex == colIndex) updatedRemark = cells[colIndex]
-                
-                row.copy(grade = updatedGrade, remark = updatedRemark, rawCells = cells.toList())
-            }
-        }
-    }
-
-    fun copyColumnTo(sheetName: String, sourceColIndex: Int, targetColIndices: List<Int>) {
-        _tableRows.update { rows ->
-            rows.map { row ->
-                if (row.sheetName != sheetName) return@map row
-                val sourceValue = row.rawCells.getOrElse(sourceColIndex) { "" }
-                val cells = row.rawCells.toMutableList()
-                targetColIndices.forEach { targetIdx ->
-                    while (cells.size <= targetIdx) cells.add("")
-                    cells[targetIdx] = sourceValue
-                }
-                
-                val config = _sheetMapping.value[sheetName]
-                var updatedGrade = row.grade
-                var updatedRemark = row.remark
-                if (targetColIndices.contains(config?.gradeColumnIndex)) updatedGrade = sourceValue
-                if (targetColIndices.contains(config?.remarkColumnIndex)) updatedRemark = sourceValue
-                
-                row.copy(grade = updatedGrade, remark = updatedRemark, rawCells = cells.toList())
-            }
-        }
-    }
-
-    fun randomizeColumn(sheetName: String, colIndex: Int) {
-        val tag = "RandomizeColumn"
+    fun randomizeColumn(sheetName: String, colIndex: Int, inputType: CellInputType = CellInputType.TEXT) {
         _tableRows.update { rows ->
             rows.map { row ->
                 if (row.sheetName != sheetName) return@map row
                 val config = _sheetMapping.value[sheetName] ?: return@map row
-                val subject = config.subject
-                val grade = row.grade
-                if (grade.isBlank()) {
-                    Log.d(tag, "Row ${row.rowIndex} - Grade empty, skip")
-                    return@map row
-                }
-                Log.d(tag, "Row ${row.rowIndex} - Grade: $grade, Subject: $subject")
-                val bank = _activeRemarks.value[subject]?.get(grade)
-                    ?.split("\n")
-                    ?.map { it.trim() }
-                    ?.filter { it.isNotEmpty() }
-                Log.d(tag, "Remark list for grade '$grade': $bank")
-                if (bank.isNullOrEmpty()) {
-                    Log.w(tag, "No remark found for grade '$grade' in subject '$subject'")
-                    return@map row
-                }
                 val cells = row.rawCells.toMutableList()
                 while (cells.size <= colIndex) cells.add("")
-                val newValue = bank.random()
-                cells[colIndex] = newValue
-                
+
+                val allOptions = if (inputType == CellInputType.NLPC) {
+                    _snackbarEvent.tryEmit("Khong the random xep loai NLPC (T/D/C). Vui long nhap bang ban phim xep loai NLPC.")
+                    return@map row
+                } else if (inputType == CellInputType.REMARK_NLPC) {
+                    val activeBank = _activeRemarks.value.entries
+                        .filter { (_, grades) -> grades.containsKey("Đ") }
+                        .flatMap { (_, grades) ->
+                            grades.values.flatMap {
+                                it.split("\n").map { s -> s.trim() }.filter { s -> s.isNotEmpty() }
+                            }
+                        }
+                    if (activeBank.isEmpty()) {
+                        _snackbarEvent.tryEmit("Vui long nap thu vien nhan xet NLPC truoc khi random")
+                        return@map row
+                    }
+                    activeBank
+                } else if (inputType == CellInputType.REMARK) {
+                    val category = _sheetHeaders.value[sheetName]?.columns?.find { it.index == colIndex }?.text
+                        ?: config.subject
+                    val catBank = _activeRemarks.value[category]?.values?.flatMap {
+                        it.split("\n").map { s -> s.trim() }.filter { s -> s.isNotEmpty() }
+                    }
+                    if (!catBank.isNullOrEmpty()) catBank else {
+                        _activeRemarks.value.values.flatMap { grades ->
+                            grades.values.flatMap {
+                                it.split("\n").map { s -> s.trim() }.filter { s -> s.isNotEmpty() }
+                            }
+                        }.ifEmpty { null }
+                    }
+                } else {
+                    val grade = row.grade
+                    if (grade.isBlank()) return@map row
+                    val subject = config.subject
+                    _activeRemarks.value[subject]?.get(grade)
+                        ?.split("\n")
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                }
+
+                if (allOptions.isNullOrEmpty()) {
+                    return@map row
+                }
+                val value = allOptions.random()
+                cells[colIndex] = value
+
                 var updatedRemark = row.remark
                 var updatedGrade = row.grade
-                if (colIndex == config.remarkColumnIndex) updatedRemark = newValue
-                if (colIndex == config.gradeColumnIndex) updatedGrade = newValue
-                
+                if (colIndex == config.remarkColumnIndex) updatedRemark = cells[colIndex]
+                if (colIndex == config.gradeColumnIndex) updatedGrade = cells[colIndex]
+
                 row.copy(remark = updatedRemark, grade = updatedGrade, rawCells = cells.toList())
             }
         }
@@ -1136,45 +859,13 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
             )
             result.fold(
                 onSuccess = {
-                    _uiState.value = ExcelUiState.Success("Đã xuất file thành công")
+                    _uiState.value = ExcelUiState.Success("Da xuat file thanh cong")
                 },
                 onFailure = { error ->
-                    _uiState.value = ExcelUiState.Error(error.message ?: "Đã xảy ra lỗi khi xuất file")
+                    _uiState.value = ExcelUiState.Error(error.message ?: "Da xay ra loi khi xuat file")
                 }
             )
         }
-    }
-
-    fun exportToDownloads() {
-        viewModelScope.launch {
-            val inputUri = _inputUri.value ?: return@launch
-            val originalName = _selectedFileName.value ?: "KetQua.xlsx"
-            val extension = if (originalName.lowercase().endsWith(".xls")) ".xls" else ".xlsx"
-            val baseName = if (originalName.contains(".")) originalName.substringBeforeLast(".") else originalName
-            val outputFileName = "${baseName}_da_co_cauNX$extension"
-
-            _uiState.value = ExcelUiState.Loading
-            val result = repository.saveToDownloads(
-                inputUri,
-                outputFileName,
-                _sheetMapping.value,
-                _tableRows.value
-            )
-            
-            result.fold(
-                onSuccess = { uri ->
-                    _uiState.value = ExcelUiState.Success("Đã xuất file thành công")
-                    _exportedUri.value = uri
-                },
-                onFailure = { error ->
-                    _uiState.value = ExcelUiState.Error(error.message ?: "Lỗi khi lưu file")
-                }
-            )
-        }
-    }
-
-    fun clearExportedUri() {
-        _exportedUri.value = null
     }
 
     fun processFile(inputUri: Uri, outputUri: Uri) {
@@ -1187,8 +878,6 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
                 }
             }
 
-            Log.d("DEBUG", "=== GỌI processExcelFile ===")
-            Log.d("DEBUG", "sheetConfigs: $_sheetMapping.value")
             val result = repository.processExcelFile(
                 inputUri, 
                 outputUri, 
@@ -1198,10 +887,10 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
             )
             result.fold(
                 onSuccess = {
-                    _uiState.value = ExcelUiState.Success("Xử lý và lưu file thành công!")
+                    _uiState.value = ExcelUiState.Success("Xu ly va luu file thanh cong!")
                 },
                 onFailure = { error ->
-                    _uiState.value = ExcelUiState.Error(error.message ?: "Đã xảy ra lỗi không xác định")
+                    _uiState.value = ExcelUiState.Error(error.message ?: "Da xay ra loi khong xac dinh")
                 }
             )
         }
@@ -1215,290 +904,333 @@ class ExcelViewModel(private val repository: ExcelRepository) : ViewModel() {
         _sheetMapping.value = emptyMap()
         _sheetHeaders.value = emptyMap()
         _tableRows.value = emptyList()
-        _selectedRowIndex.value = null
         _filePreview.value = null
     }
 
     fun clearPreviewData() {
         _tableRows.value = emptyList()
-        _selectedRowIndex.value = null
         _uiState.value = ExcelUiState.Idle
         _filePreview.value = null
     }
 
-    fun saveSession() {
-        viewModelScope.launch {
-            try {
-                val root = JSONObject()
-                root.put("selectedFileName", _selectedFileName.value ?: "")
-                root.put("inputUri", _inputUri.value?.toString() ?: "")
-
-                val rowsArr = org.json.JSONArray()
-                _tableRows.value.forEach { row ->
-                    val rowObj = JSONObject()
-                    rowObj.put("rowIndex", row.rowIndex)
-                    rowObj.put("sheetName", row.sheetName)
-                    rowObj.put("studentName", row.studentName)
-                    rowObj.put("grade", row.grade)
-                    rowObj.put("remark", row.remark)
-                    val cellsArr = org.json.JSONArray(row.rawCells)
-                    rowObj.put("rawCells", cellsArr)
-                    rowsArr.put(rowObj)
-                }
-                root.put("tableRows", rowsArr)
-
-                val namesArr = org.json.JSONArray(_sheetNames.value)
-                root.put("sheetNames", namesArr)
-
-                val mappingObj = JSONObject()
-                _sheetMapping.value.forEach { (name, config) ->
-                    val cfgObj = JSONObject()
-                    cfgObj.put("subject", config.subject)
-                    cfgObj.put("startRow", config.startRow)
-                    cfgObj.put("startColumnLetter", config.startColumnLetter)
-                    cfgObj.put("remarkColumnLetter", config.remarkColumnLetter)
-                    cfgObj.put("nameColumnLetter", config.nameColumnLetter)
-                    cfgObj.put("name2ColumnLetter", config.name2ColumnLetter)
-                    cfgObj.put("nameColumnIndex", config.nameColumnIndex)
-                    cfgObj.put("scoreColumnIndex", config.scoreColumnIndex)
-                    cfgObj.put("gradeColumnIndex", config.gradeColumnIndex)
-                    cfgObj.put("remarkColumnIndex", config.remarkColumnIndex)
-                    mappingObj.put(name, cfgObj)
-                }
-                root.put("sheetMapping", mappingObj)
-
-                val headersObj = JSONObject()
-                _sheetHeaders.value.forEach { (name, headers) ->
-                    val hObj = JSONObject()
-                    hObj.put("sheetName", headers.sheetName)
-                    hObj.put("headerRow", headers.headerRow)
-                    val colsArr = org.json.JSONArray()
-                    headers.columns.forEach { col ->
-                        val colObj = JSONObject()
-                        colObj.put("index", col.index)
-                        colObj.put("letter", col.letter)
-                        colObj.put("text", col.text)
-                        colsArr.put(colObj)
-                    }
-                    hObj.put("columns", colsArr)
-                    headersObj.put(name, hObj)
-                }
-                root.put("sheetHeaders", headersObj)
-
-                repository.saveSession(root.toString(4))
-                _uiState.value = ExcelUiState.Success("Đã lưu phiên làm việc")
-                _hasSavedSession.value = true
-            } catch (e: Exception) {
-                _uiState.value = ExcelUiState.Error("Lỗi khi lưu phiên: ${e.message}")
-            }
-        }
-    }
-
     suspend fun loadSession() {
         try {
-            val jsonStr = repository.loadSession() ?: return
-            val root = JSONObject(jsonStr)
+            val session = repository.loadSession() ?: return
 
-            _selectedFileName.value = root.optString("selectedFileName", "")
-            val uriStr = root.optString("inputUri", "")
+            _selectedFileName.value = session.selectedFileName.ifBlank { null }
+            val uriStr = session.inputUri
             _inputUri.value = if (uriStr.isNotEmpty()) Uri.parse(uriStr) else null
 
-            val rowsArr = root.getJSONArray("tableRows")
-            val rows = mutableListOf<StudentRow>()
-            for (i in 0 until rowsArr.length()) {
-                val rowObj = rowsArr.getJSONObject(i)
-                val cellsArr = rowObj.getJSONArray("rawCells")
-                val cells = (0 until cellsArr.length()).map { cellsArr.getString(it) }
-                rows.add(StudentRow(
-                    rowIndex = rowObj.getInt("rowIndex"),
-                    sheetName = rowObj.getString("sheetName"),
-                    studentName = rowObj.getString("studentName"),
-                    grade = rowObj.optString("grade", ""),
-                    remark = rowObj.optString("remark", ""),
-                    rawCells = cells
-                ))
-            }
-            _tableRows.value = rows
-
-            val namesArr = root.getJSONArray("sheetNames")
-            _sheetNames.value = (0 until namesArr.length()).map { namesArr.getString(it) }
-
-            val mappingObj = root.getJSONObject("sheetMapping")
-            val mapping = mutableMapOf<String, SheetConfig>()
-            val mapKeys = mappingObj.keys()
-            while (mapKeys.hasNext()) {
-                val name = mapKeys.next()
-                val cfgObj = mappingObj.getJSONObject(name)
-                mapping[name] = SheetConfig(
-                    subject = cfgObj.optString("subject", ""),
-                    startRow = cfgObj.optInt("startRow", 0),
-                    startColumnLetter = cfgObj.optString("startColumnLetter", ""),
-                    remarkColumnLetter = cfgObj.optString("remarkColumnLetter", ""),
-                    nameColumnLetter = cfgObj.optString("nameColumnLetter", ""),
-                    name2ColumnLetter = cfgObj.optString("name2ColumnLetter", ""),
-                    nameColumnIndex = cfgObj.optInt("nameColumnIndex", -1),
-                    scoreColumnIndex = cfgObj.optInt("scoreColumnIndex", -1),
-                    gradeColumnIndex = cfgObj.optInt("gradeColumnIndex", -1),
-                    remarkColumnIndex = cfgObj.optInt("remarkColumnIndex", -1)
+            _tableRows.value = session.tableRows.map { rowJson ->
+                StudentRow(
+                    rowIndex = rowJson.rowIndex,
+                    sheetName = rowJson.sheetName,
+                    studentName = rowJson.studentName,
+                    grade = rowJson.grade,
+                    remark = rowJson.remark,
+                    rawCells = rowJson.rawCells
                 )
             }
-            _sheetMapping.value = mapping
 
-            val headersObj = root.getJSONObject("sheetHeaders")
-            val headers = mutableMapOf<String, SheetHeaders>()
-            val headerKeys = headersObj.keys()
-            while (headerKeys.hasNext()) {
-                val name = headerKeys.next()
-                val hObj = headersObj.getJSONObject(name)
-                val colsArr = hObj.getJSONArray("columns")
-                val cols = (0 until colsArr.length()).map { i ->
-                    val colObj = colsArr.getJSONObject(i)
-                    ColumnHeader(
-                        index = colObj.getInt("index"),
-                        letter = colObj.getString("letter"),
-                        text = colObj.getString("text")
-                    )
-                }
-                headers[name] = SheetHeaders(
-                    sheetName = hObj.optString("sheetName", name),
-                    headerRow = hObj.optInt("headerRow", 0),
-                    columns = cols
+            _sheetNames.value = session.sheetNames
+
+            _sheetMapping.value = session.sheetMapping.mapValues { (_, cfg) ->
+                SheetConfig(
+                    subject = cfg.subject,
+                    startRow = cfg.startRow,
+                    startColumnLetter = cfg.startColumnLetter,
+                    remarkColumnLetter = cfg.remarkColumnLetter,
+                    nameColumnLetter = cfg.nameColumnLetter,
+                    name2ColumnLetter = cfg.name2ColumnLetter,
+                    nameColumnIndex = cfg.nameColumnIndex,
+                    scoreColumnIndex = cfg.scoreColumnIndex,
+                    gradeColumnIndex = cfg.gradeColumnIndex,
+                    remarkColumnIndex = cfg.remarkColumnIndex
                 )
             }
-            _sheetHeaders.value = headers
-            headers.forEach { (name, sh) ->
-                Log.d("Headers", "Session load — Sheet [$name] (row ${sh.headerRow}): ${
-                    sh.columns.joinToString(", ") { "${it.letter}:${it.text}" }
-                }")
+
+            _sheetHeaders.value = session.sheetHeaders.mapValues { (name, h) ->
+                SheetHeaders(
+                    sheetName = h.sheetName,
+                    headerRow = h.headerRow,
+                    columns = h.columns.map { col ->
+                        ColumnHeader(
+                            index = col.index,
+                            letter = col.letter,
+                            text = col.text
+                        )
+                    }
+                )
             }
 
             _hasSavedSession.value = true
         } catch (e: Exception) {
-            Log.e("ExcelViewModel", "Lỗi khi nạp phiên", e)
-            _uiState.value = ExcelUiState.Error("Không thể nạp phiên làm việc")
+            Log.e("ExcelViewModel", "Loi khi nap phien", e)
+            _uiState.value = ExcelUiState.Error("Khong the nap phien lam viec")
         }
     }
 
-    fun deleteSession() {
-        _hasSavedSession.value = false
-        clearPreviewData()
+    private fun buildRemarksLibrary(): RemarksLibraryJson {
+        return RemarksLibraryJson(
+            libraryName = _libraryName.value,
+            classes = _remarksByClass.value,
+            activeClass = _activeClass.value,
+            activeSemester = _activeSemester.value
+        )
+    }
+
+    // === NLPC Grade Session (xep loai NLPC) ===
+
+    private val _nlpcGradeSessionAvailable = MutableStateFlow(false)
+    val nlpcGradeSessionAvailable: StateFlow<Boolean> = _nlpcGradeSessionAvailable.asStateFlow()
+
+    fun refreshNlpcGradeSessionState() {
+        _nlpcGradeSessionAvailable.value = repository.hasNlpcGrades()
+    }
+
+    fun saveNlpcGradeSession(sessionName: String? = null) {
         viewModelScope.launch {
-            repository.deleteSession()
+            try {
+                val rows = _tableRows.value
+                if (rows.isEmpty()) {
+                    _snackbarEvent.tryEmit("Khong co du lieu de luu xep loai NLPC")
+                    return@launch
+                }
+                val headers = _sheetHeaders.value
+                val sheetNamesList = _sheetNames.value
+
+                val nlpcColumnsBySheet = sheetNamesList.associate { name ->
+                    val h = headers[name]
+                    val cols = h?.columns?.filter { col ->
+                        val nc = ExcelUtils.norm(col.text)
+                        ExcelKeywords.NLPC_SUB_ITEMS.any { nc.contains(it) } ||
+                        nc.contains("nang luc") || nc.contains("pham chat")
+                    } ?: emptyList()
+                    name to cols
+                }
+
+                val studentsData = rows.map { row ->
+                    val sheetCols = nlpcColumnsBySheet[row.sheetName] ?: emptyList()
+                    val grades = mutableMapOf<String, String>()
+                    sheetCols.forEach { col ->
+                        val gradeVal = row.rawCells.getOrElse(col.index) { "" }
+                        if (gradeVal.isNotBlank() && listOf("T", "Đ", "C").contains(gradeVal.uppercase())) {
+                            grades[col.text.trim()] = gradeVal.uppercase()
+                        }
+                    }
+                    grades to row.studentName
+                }.filter { it.first.isNotEmpty() }
+
+                if (studentsData.isEmpty()) {
+                    _snackbarEvent.tryEmit("Khong tim thay xep loai NLPC nao de luu")
+                    return@launch
+                }
+
+                val session = NlpcGradeSessionJson(
+                    sourceFileName = _selectedFileName.value ?: "",
+                    sheetName = sheetNamesList.firstOrNull() ?: "",
+                    sessionName = sessionName ?: _selectedFileName.value?.substringBeforeLast(".") ?: "NLPC",
+                    students = studentsData.map { (grades, name) ->
+                        val minGrade = listOf("C", "Đ", "T").firstOrNull { g -> grades.values.any { it == g } } ?: "Đ"
+                        NlpcStudentJson(
+                            name = name,
+                            minGrade = minGrade,
+                            grades = grades
+                        )
+                    }
+                )
+
+                repository.saveNlpcGrades(session)
+                _nlpcGradeSessionAvailable.value = true
+                _snackbarEvent.tryEmit("Da luu xep loai NLPC cua ${studentsData.size} hoc sinh")
+            } catch (e: Exception) {
+                Log.e("ExcelViewModel", "Loi luu xep loai NLPC", e)
+                _snackbarEvent.tryEmit("Loi khi luu xep loai NLPC: ${e.message}")
+            }
         }
+    }
+
+    private fun findNlpcClass(preferredClass: String?, preferredSemester: String?): Pair<String, String>? {
+        if (preferredClass != null && preferredClass.isNotBlank() && preferredSemester != null && preferredSemester.isNotBlank()) {
+            val subs = _remarksByClass.value[preferredClass]?.get(preferredSemester)
+            if (subs != null && subs.any { it.value.containsKey("Đ") }) {
+                return preferredClass to preferredSemester
+            }
+        }
+        for ((cls, sems) in _remarksByClass.value) {
+            for ((sem, subs) in sems) {
+                if (subs.any { it.value.containsKey("Đ") }) {
+                    return cls to sem
+                }
+            }
+        }
+        if (_activeRemarks.value.any { it.value.containsKey("Đ") }) {
+            return _activeClass.value to _activeSemester.value
+        }
+        return null
+    }
+
+    fun autoRandomNlpcFromSession(targetClass: String? = null, targetSemester: String? = null) {
+        viewModelScope.launch {
+            try {
+                val sessionData = repository.loadNlpcGrades() ?: run {
+                    _snackbarEvent.tryEmit("Chua co session xep loai NLPC nao duoc luu")
+                    return@launch
+                }
+
+                val (useClass, useSem) = findNlpcClass(targetClass, targetSemester) ?: run {
+                    _snackbarEvent.tryEmit("Khong tim thay ngan hang nhan xet NLPC. Hay them mon NLPC trong tab NHAN XET NLPC truoc.")
+                    return@launch
+                }
+
+                val sessionGrades = mutableMapOf<String, Pair<String, Map<String, String>>>()
+                sessionData.students.forEach { student ->
+                    sessionGrades[student.name] = student.minGrade to student.grades
+                }
+
+                val remarks = _remarksByClass.value[useClass]?.get(useSem) ?: emptyMap()
+
+                val remarksByGrade = mapOf(
+                    "T" to remarks.entries
+                        .filter { (_, g) -> g.containsKey("Đ") }
+                        .flatMap { (_, g) -> g["T"]?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList() },
+                    "Đ" to remarks.entries
+                        .filter { (_, g) -> g.containsKey("Đ") }
+                        .flatMap { (_, g) -> g["Đ"]?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList() },
+                    "C" to remarks.entries
+                        .filter { (_, g) -> g.containsKey("Đ") }
+                        .flatMap { (_, g) -> g["C"]?.split("\n")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList() }
+                )
+
+                if (remarksByGrade.values.all { it.isEmpty() }) {
+                    _snackbarEvent.tryEmit("Ngan hang nhan xet NLPC trong o $useClass - $useSem. Hay them nhan xet cho mon NLPC.")
+                    return@launch
+                }
+
+                val firstSheet = _sheetHeaders.value.entries.firstOrNull()?.value
+                val isRemarkFile = firstSheet?.columns?.any { col ->
+                    val nc = ExcelUtils.norm(col.text)
+                    nc.contains("nhan xet ve") || nc.contains("nhan xet chung ve")
+                } ?: false
+
+                var randomCount = 0
+                var skippedCount = 0
+
+                _tableRows.update { rows ->
+                    rows.map { row ->
+                        val session = sessionGrades[row.studentName] ?: run { skippedCount++; return@map row }
+                        val (minGrade, subjectGrades) = session
+                        val cells = row.rawCells.toMutableList()
+
+                        if (isRemarkFile) {
+                            val opts = remarksByGrade[minGrade].orEmpty()
+                            if (opts.isEmpty()) { skippedCount++; return@map row }
+
+                            val targetCols = _sheetHeaders.value[row.sheetName]?.columns?.filter { col ->
+                                val nc = ExcelUtils.norm(col.text)
+                                nc.contains("nhan xet ve") ||
+                                nc.contains("nhan xet chung ve") ||
+                                ExcelKeywords.NLPC_SUB_ITEMS.any { nc.contains(it) }
+                            } ?: emptyList()
+
+                            if (targetCols.isEmpty()) { skippedCount++; return@map row }
+
+                            val optsList = opts.toList()
+                            targetCols.forEach { col ->
+                                while (cells.size <= col.index) cells.add("")
+                                cells[col.index] = if (optsList.size > 1) optsList.random() else optsList.first()
+                            }
+                            randomCount++
+                            val firstRemarkIdx = targetCols.first().index
+                            row.copy(remark = cells.getOrElse(firstRemarkIdx) { "" }, rawCells = cells.toList())
+                        } else {
+                            val subjectCols = _sheetHeaders.value[row.sheetName]?.columns?.filter { col ->
+                                val nc = ExcelUtils.norm(col.text)
+                                ExcelKeywords.NLPC_SUB_ITEMS.any { nc.contains(it) }
+                            } ?: emptyList()
+                            if (subjectCols.isEmpty()) { skippedCount++; return@map row }
+
+                            subjectCols.forEach { col ->
+                                val nc = ExcelUtils.norm(col.text)
+                                val grade = subjectGrades.entries.firstOrNull { (key, _) ->
+                                    val nk = ExcelUtils.norm(key)
+                                    nc == nk || nc.contains(nk) || nk.contains(nc)
+                                }?.value
+                                if (grade != null) {
+                                    while (cells.size <= col.index) cells.add("")
+                                    cells[col.index] = grade
+                                }
+                            }
+                            randomCount++
+                            row.copy(rawCells = cells.toList())
+                        }
+                    }
+                }
+
+                val fileType = if (isRemarkFile) "nhan xet" else "xep loai"
+                _snackbarEvent.tryEmit("Da nap $randomCount/${sessionGrades.size} hoc sinh ($fileType, $useClass - $useSem, ${remarks.size} mon NLPC)")
+            } catch (e: Exception) {
+                Log.e("ExcelViewModel", "Loi random NLPC tu session", e)
+                _snackbarEvent.tryEmit("Loi: ${e.message}")
+            }
+        }
+    }
+
+    suspend fun loadNlpcGradeSession(): NlpcGradeSessionJson? = repository.loadNlpcGrades()
+
+    fun deleteNlpcGradeSession() {
+        viewModelScope.launch {
+            try {
+                repository.deleteNlpcGrades()
+                _nlpcGradeSessionAvailable.value = false
+                _snackbarEvent.tryEmit("Da xoa session xep loai NLPC")
+            } catch (e: Exception) {
+                Log.e("ExcelViewModel", "Loi xoa session NLPC", e)
+                _snackbarEvent.tryEmit("Loi xoa session: ${e.message}")
+            }
+        }
+    }
+
+    fun getSemestersForClass(className: String): List<String> {
+        return _remarksByClass.value[className]?.keys?.toList()?.sorted() ?: emptyList()
     }
 
     fun exportRemarksJson(): String {
-        val root = JSONObject()
-        root.put("libraryName", _libraryName.value)
-
-        // Export comment libraries (NHẬN XÉT NLPC)
-        val libsObj = JSONObject()
-        _commentLibraries.value.forEach { (category, comments) ->
-            val arr = org.json.JSONArray(comments)
-            libsObj.put(category, arr)
-        }
-        root.put("commentLibraries", libsObj)
-
-        val classesObj = JSONObject()
-        _remarksByClass.value.forEach { (clazz, semesters) ->
-            val semestersObj = JSONObject()
-            semesters.forEach { (semester, subjects) ->
-                val subjectsObj = JSONObject()
-                subjects.forEach { (subject, grades) ->
-                    val gradesObj = JSONObject()
-                    grades.forEach { (grade, text) ->
-                        gradesObj.put(grade, text)
-                    }
-                    subjectsObj.put(subject, gradesObj)
-                }
-                semestersObj.put(semester, subjectsObj)
-            }
-            classesObj.put(clazz, semestersObj)
-        }
-        root.put("classes", classesObj)
-        root.put("activeClass", _activeClass.value)
-        root.put("activeSemester", _activeSemester.value)
-        return root.toString(4)
+        val library = buildRemarksLibrary()
+        return AppMoshi.instance.adapter(RemarksLibraryJson::class.java).toJson(library)
     }
 
     fun importRemarksFromJson(jsonStr: String): Boolean {
         return try {
-            val root = JSONObject(jsonStr)
-            if (root.has("libraryName")) {
-                _libraryName.value = root.getString("libraryName")
-            }
+            val adapter = AppMoshi.instance.adapter(RemarksLibraryJson::class.java)
+            val library = adapter.fromJson(jsonStr)
+            if (library != null) {
+                importRemarks(library)
+                true
+            } else false
+        } catch (e: Exception) {
+            Log.e("ExcelViewModel", "Loi import JSON", e)
+            false
+        }
+    }
 
-            // Import comment libraries (NHẬN XÉT NLPC)
-            if (root.has("commentLibraries")) {
-                val libsObj = root.getJSONObject("commentLibraries")
-                val imported = mutableMapOf<String, List<String>>()
-                val keys = libsObj.keys()
-                while (keys.hasNext()) {
-                    val category = keys.next()
-                    val arr = libsObj.getJSONArray(category)
-                    val comments = (0 until arr.length()).map { arr.getString(it) }
-                    imported[category] = comments
-                }
-                _commentLibraries.value = imported
-            }
+    fun importRemarks(library: RemarksLibraryJson) {
+        try {
+            _libraryName.value = library.libraryName
 
-            if (root.has("classes")) {
-                val classesObj = root.getJSONObject("classes")
-                val newData = mutableMapOf<String, Map<String, Map<String, Map<String, String>>>>()
-                val classNames = classesObj.keys()
-                while (classNames.hasNext()) {
-                    val clazz = classNames.next()
-                    val semestersObj = classesObj.getJSONObject(clazz)
-                    val semesters = mutableMapOf<String, Map<String, Map<String, String>>>()
-                    val semKeys = semestersObj.keys()
-                    while (semKeys.hasNext()) {
-                        val semester = semKeys.next()
-                        val subjectsObj = semestersObj.getJSONObject(semester)
-                        val subjects = mutableMapOf<String, Map<String, String>>()
-                        val subKeys = subjectsObj.keys()
-                        while (subKeys.hasNext()) {
-                            val subject = subKeys.next()
-                            val gradesObj = subjectsObj.getJSONObject(subject)
-                            val grades = mutableMapOf<String, String>()
-                            val gradeKeys = gradesObj.keys()
-                            while (gradeKeys.hasNext()) {
-                                val grade = gradeKeys.next()
-                                grades[grade] = gradesObj.getString(grade)
-                            }
-                            subjects[subject] = grades
-                        }
-                        semesters[semester] = subjects
-                    }
-                    newData[clazz] = semesters
-                }
-                _remarksByClass.value = newData
-                _activeClass.value = root.optString("activeClass", newData.keys.firstOrNull() ?: "")
-                _activeSemester.value = root.optString("activeSemester", "HK1")
+            if (library.classes.isNotEmpty()) {
+                _remarksByClass.value = library.classes
+                _activeClass.value = library.activeClass.ifBlank { library.classes.keys.firstOrNull() ?: "" }
+                _activeSemester.value = library.activeSemester.ifBlank { "HK1" }
                 syncActiveRemarks()
             } else {
-                val remarksRoot = root.getJSONObject("remarks")
-                val newActiveRemarks = mutableMapOf<String, Map<String, String>>()
-                val subjects = remarksRoot.keys()
-                while (subjects.hasNext()) {
-                    val subject = subjects.next()
-                    val subjectObj = remarksRoot.getJSONObject(subject)
-                    val remarksMap = mutableMapOf<String, String>()
-                    val grades = subjectObj.keys()
-                    while (grades.hasNext()) {
-                        val grade = grades.next()
-                        remarksMap[grade] = subjectObj.getString(grade)
-                    }
-                    newActiveRemarks[subject] = remarksMap
-                }
-                _remarksByClass.value = mapOf("Mặc định" to mapOf("HK1" to newActiveRemarks))
-                _activeClass.value = "Mặc định"
+                _remarksByClass.value = mapOf("Mac dinh" to mapOf("HK1" to emptyMap()))
+                _activeClass.value = "Mac dinh"
                 _activeSemester.value = "HK1"
                 syncActiveRemarks()
             }
-            true
         } catch (e: Exception) {
-            Log.e("ExcelViewModel", "Lỗi import JSON", e)
-            false
+            Log.e("ExcelViewModel", "Loi import remarks", e)
         }
     }
 }

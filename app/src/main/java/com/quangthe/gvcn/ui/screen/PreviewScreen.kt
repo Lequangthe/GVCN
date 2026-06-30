@@ -3,10 +3,12 @@ package com.quangthe.gvcn.ui.screen
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,13 +17,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -36,11 +41,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
 import com.quangthe.gvcn.data.ActiveCellState
 import com.quangthe.gvcn.data.CellInputType
 import com.quangthe.gvcn.data.ColumnHeader
 import com.quangthe.gvcn.data.ExcelUtils
+import com.quangthe.gvcn.data.NlpcGradeSessionJson
 import com.quangthe.gvcn.data.StudentRow
 import com.quangthe.gvcn.data.detectInputType
 import com.quangthe.gvcn.ui.viewmodel.ExcelUiState
@@ -115,20 +120,12 @@ fun PreviewScreen(
     var showBackDialog by remember { mutableStateOf(false) }
     var freezeName by remember { mutableStateOf(false) }
     var freezeColCount by remember { mutableStateOf(2) }
-    var freezeHeader by remember { mutableStateOf(true) }
     var showSetupDialog by remember { mutableStateOf(false) }
     var activeCell by remember { mutableStateOf<ActiveCellState?>(null) }
     var selectedKeyboardType by remember { mutableStateOf<CellInputType?>(null) }
-    var showCopyDialog by remember { mutableStateOf(false) }
-    var copyTargetIndices by remember { mutableStateOf(setOf<Int>()) }
-    var showRemarkSheet by remember { mutableStateOf(false) }
-    var pendingRemarkAfterGrade by remember { mutableStateOf<CellInputType?>(null) }
-    var isNlpcRemark by remember { mutableStateOf(false) }
     val lazyListState = rememberLazyListState()
     val clipboardManager = LocalClipboardManager.current
     val density = LocalDensity.current
-
-    val scope = rememberCoroutineScope()
 
     val nameColumn = config?.nameColumnIndex?.takeIf { it >= 0 }
         ?.let { configIdx -> columns.find { it.index == configIdx } }
@@ -145,6 +142,28 @@ fun PreviewScreen(
     val scrollColumns = if (freezeName) columns.filter { it.index !in frozenIndices } else columns
 
     val studentNames = remember(filteredRows) { filteredRows.map { it.studentName } }
+
+    val hasNlpcGradeCols = remember(columns, config) {
+        columns.any { col -> detectInputType(col, config) == CellInputType.NLPC }
+    }
+    val hasRemarkNlpcCols = remember(columns, config) {
+        columns.any { col -> detectInputType(col, config) == CellInputType.REMARK_NLPC }
+    }
+    val nlpcGradeSessionAvailable by viewModel.nlpcGradeSessionAvailable.collectAsState()
+    var showNlpcLoadDialog by remember { mutableStateOf(false) }
+    var showNlpcSessionDialog by remember { mutableStateOf(false) }
+    var showNlpcSaveDialog by remember { mutableStateOf(false) }
+    var nlpcSaveSessionName by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshNlpcGradeSessionState()
+    }
+
+    LaunchedEffect(hasRemarkNlpcCols, nlpcGradeSessionAvailable) {
+        if (hasRemarkNlpcCols && nlpcGradeSessionAvailable) {
+            snackbarHostState.showSnackbar("Phát hiện session xếp loại NLPC. Nhấn 'NẠP THEO XẾP LOẠI' để random nhận xét.")
+        }
+    }
 
     LaunchedEffect(activeCell) {
         activeCell?.let { cell ->
@@ -168,31 +187,166 @@ fun PreviewScreen(
             inputType = inputType,
             studentName = row.studentName
         )
-        if (inputType == CellInputType.REMARK) {
-            isNlpcRemark = false
-            showRemarkSheet = true
-            selectedKeyboardType = null
-        } else if (inputType == CellInputType.REMARK_NLPC) {
-            isNlpcRemark = true
-            showRemarkSheet = true
-            selectedKeyboardType = null
-        } else {
-            selectedKeyboardType = null
-        }
-        pendingRemarkAfterGrade = null
+        selectedKeyboardType = inputType
     }
 
-    Log.d("FREEZE_DEBUG", "=== Sheet: $currentSheetName ===")
-    Log.d("FREEZE_DEBUG", "nameIndex = $nameIndex | namePos = $namePos")
-    Log.d("FREEZE_DEBUG", "config?.nameColumnIndex = ${config?.nameColumnIndex}")
-    Log.d("FREEZE_DEBUG", "freezeColCount = $freezeColCount")
-    Log.d("FREEZE_DEBUG", "frozenIndices = $frozenIndices")
-    Log.d("FREEZE_DEBUG", "--- Toàn bộ columns ---")
-    columns.forEachIndexed { pos, col ->
-        Log.d("FREEZE_DEBUG", "  pos=$pos | col.index=${col.index} | col.letter=${col.letter} | col.text='${col.text}'")
+    fun moveToNextCell(current: ActiveCellState): Boolean {
+        val currentIndex = filteredRows.indexOfFirst { it.rowIndex == current.rowIndex && it.sheetName == current.sheetName }
+        if (currentIndex < 0 || currentIndex + 1 >= filteredRows.size) return false
+        val next = filteredRows[currentIndex + 1]
+        val col = columns.find { it.index == current.colIndex } ?: return false
+        activeCell = ActiveCellState(
+            rowIndex = next.rowIndex,
+            sheetName = next.sheetName,
+            colIndex = col.index,
+            currentValue = next.rawCells.getOrElse(col.index) { "" },
+            inputType = current.inputType,
+            studentName = next.studentName
+        )
+        return true
     }
-    Log.d("FREEZE_DEBUG", "frozenColumns = ${frozenColumns.map { "${it.letter}(${it.index})" }}")
-    Log.d("FREEZE_DEBUG", "scrollColumns = ${scrollColumns.map { "${it.letter}(${it.index})" }}")
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    
+    if (selectedKeyboardType != null && activeCell != null) {
+        ModalBottomSheet(
+            onDismissRequest = { selectedKeyboardType = null },
+            sheetState = sheetState,
+            containerColor = Color.White,
+            dragHandle = { BottomSheetDefaults.DragHandle() }
+        ) {
+            val cell = activeCell!!
+            val row = filteredRows.find { it.rowIndex == cell.rowIndex && it.sheetName == cell.sheetName }
+            
+            when (selectedKeyboardType) {
+                CellInputType.SCORE -> ScoreKeyboard(
+                    current = cell.currentValue,
+                    info = "${cell.studentName} - ${columns.find { it.index == cell.colIndex }?.text ?: ""}",
+                    studentNames = studentNames,
+                    onJump = { name ->
+                        filteredRows.indexOfFirst { it.studentName == name }.takeIf { it >= 0 }?.let { idx ->
+                            val target = filteredRows[idx]
+                            activeCell?.let { current ->
+                                activeCell = current.copy(
+                                    rowIndex = target.rowIndex,
+                                    studentName = target.studentName,
+                                    currentValue = target.rawCells.getOrElse(current.colIndex) { "" }
+                                )
+                            }
+                        }
+                    },
+                    onValue = {
+                        viewModel.updateRowCellValue(cell.rowIndex, cell.sheetName, cell.colIndex, it)
+                        if (!moveToNextCell(cell)) activeCell = cell.copy(currentValue = it)
+                    }
+                )
+                CellInputType.GRADE -> GradeKeyboard(
+                    studentNames = studentNames,
+                    onJump = { name ->
+                        filteredRows.indexOfFirst { it.studentName == name }.takeIf { it >= 0 }?.let { idx ->
+                            val target = filteredRows[idx]
+                            activeCell?.let { current ->
+                                activeCell = current.copy(
+                                    rowIndex = target.rowIndex,
+                                    studentName = target.studentName,
+                                    currentValue = target.rawCells.getOrElse(current.colIndex) { "" }
+                                )
+                            }
+                        }
+                    },
+                    onValue = {
+                        viewModel.updateRowCellValue(cell.rowIndex, cell.sheetName, cell.colIndex, it)
+                        if (!moveToNextCell(cell)) activeCell = cell.copy(currentValue = it)
+                    },
+                    onFillColumn = { viewModel.fillColumn(cell.sheetName, cell.colIndex, CellInputType.GRADE, "H") },
+                    onClearColumn = { viewModel.clearColumn(cell.sheetName, cell.colIndex) },
+                    onRandomizeColumn = { viewModel.randomizeColumn(cell.sheetName, cell.colIndex) }
+                )
+                CellInputType.NLPC -> NLPCKeyboard(
+                    studentNames = studentNames,
+                    onJump = { name ->
+                        filteredRows.indexOfFirst { it.studentName == name }.takeIf { it >= 0 }?.let { idx ->
+                            val target = filteredRows[idx]
+                            activeCell?.let { current ->
+                                activeCell = current.copy(
+                                    rowIndex = target.rowIndex,
+                                    studentName = target.studentName,
+                                    currentValue = target.rawCells.getOrElse(current.colIndex) { "" }
+                                )
+                            }
+                        }
+                    },
+                    onValue = {
+                        viewModel.updateRowCellValue(cell.rowIndex, cell.sheetName, cell.colIndex, it)
+                        if (!moveToNextCell(cell)) activeCell = cell.copy(currentValue = it)
+                    },
+                    onFillColumn = { viewModel.fillColumn(cell.sheetName, cell.colIndex, CellInputType.NLPC, "Đ") },
+                    onClearColumn = { viewModel.clearColumn(cell.sheetName, cell.colIndex) },
+                    onRandomizeColumn = { viewModel.randomizeColumn(cell.sheetName, cell.colIndex) }
+                )
+                CellInputType.REMARK, CellInputType.REMARK_NLPC -> {
+                    val activeRemarks by viewModel.activeRemarks.collectAsState()
+                    val commentLibraries by viewModel.commentLibraries.collectAsState()
+                    
+                    RemarkKeyboard(
+                        current = cell.currentValue,
+                        grade = row?.grade ?: "",
+                        config = config,
+                        activeRemarks = activeRemarks,
+                        category = config?.subject ?: "Chung",
+                        commentLibraries = commentLibraries,
+                        studentNames = studentNames,
+                        onJump = { name ->
+                            filteredRows.indexOfFirst { it.studentName == name }.takeIf { it >= 0 }?.let { idx ->
+                                val target = filteredRows[idx]
+                                activeCell?.let { current ->
+                                    activeCell = current.copy(
+                                        rowIndex = target.rowIndex,
+                                        studentName = target.studentName,
+                                        currentValue = target.rawCells.getOrElse(current.colIndex) { "" }
+                                    )
+                                }
+                            }
+                        },
+                        onValue = {
+                            viewModel.updateRowCellValue(cell.rowIndex, cell.sheetName, cell.colIndex, it)
+                            activeCell = cell.copy(currentValue = it)
+                        },
+                        onFillColumn = { viewModel.fillColumn(cell.sheetName, cell.colIndex, selectedKeyboardType!!, cell.currentValue) },
+                        onClearColumn = { viewModel.clearColumn(cell.sheetName, cell.colIndex) },
+                        onRandomizeColumn = { viewModel.randomizeColumn(cell.sheetName, cell.colIndex) },
+                        onRandomizeAll = { viewModel.randomizeColumn(cell.sheetName, cell.colIndex) },
+                        nlpcOnly = selectedKeyboardType == CellInputType.REMARK_NLPC
+                    )
+                }
+                CellInputType.TEXT -> TextKeyboard(
+                    current = cell.currentValue,
+                    studentNames = studentNames,
+                    onJump = { name ->
+                        filteredRows.indexOfFirst { it.studentName == name }.takeIf { it >= 0 }?.let { idx ->
+                            val target = filteredRows[idx]
+                            activeCell?.let { current ->
+                                activeCell = current.copy(
+                                    rowIndex = target.rowIndex,
+                                    studentName = target.studentName,
+                                    currentValue = target.rawCells.getOrElse(current.colIndex) { "" }
+                                )
+                            }
+                        }
+                    },
+                    onValue = {
+                        viewModel.updateRowCellValue(cell.rowIndex, cell.sheetName, cell.colIndex, it)
+                        activeCell = cell.copy(currentValue = it)
+                    }
+                )
+                else -> {}
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    columns.forEachIndexed { pos, col ->
+    }
 
     BackHandler {
         showBackDialog = true
@@ -211,109 +365,214 @@ fun PreviewScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showBackDialog = false }) { Text("Ở lại") }
+        }
+    )
+}
+
+// === Lưu session xếp loại NLPC (đặt tên) ===
+if (showNlpcSaveDialog) {
+    AlertDialog(
+        onDismissRequest = { showNlpcSaveDialog = false },
+        title = { Text("Lưu xếp loại NLPC", fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                Text("Đặt tên cho session xếp loại:", fontSize = 13.sp, modifier = Modifier.padding(bottom = 12.dp))
+                OutlinedTextField(
+                    value = nlpcSaveSessionName,
+                    onValueChange = { nlpcSaveSessionName = it },
+                    label = { Text("Tên session") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
             }
-        )
+        },
+        confirmButton = {
+            Button(onClick = {
+                showNlpcSaveDialog = false
+                viewModel.saveNlpcGradeSession(nlpcSaveSessionName.trim().ifBlank { null })
+            }) { Text("Lưu") }
+        },
+        dismissButton = {
+            TextButton(onClick = { showNlpcSaveDialog = false }) { Text("Huỷ") }
+        }
+    )
+}
+
+// === Nạp nhận xét NLPC từ session ===
+if (showNlpcLoadDialog) {
+    val availableClasses by viewModel.availableClasses.collectAsState()
+    val allSemesters = remember(availableClasses) { availableClasses.associateWith { viewModel.getSemestersForClass(it) } }
+    var dialogClass by remember { mutableStateOf(viewModel.activeClass.value.ifBlank { availableClasses.firstOrNull() ?: "" }) }
+    var dialogSemester by remember { mutableStateOf(viewModel.activeSemester.value.ifBlank { "HK1" }) }
+    var classExpanded by remember { mutableStateOf(false) }
+    var semExpanded by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = { showNlpcLoadDialog = false },
+        title = { Text("Nạp nhận xét từ xếp loại", fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                Text("Chọn lớp và học kỳ để lấy nhận xét NLPC:", fontSize = 13.sp, modifier = Modifier.padding(bottom = 12.dp))
+                Text("(App sẽ tự động tìm lớp có môn NLPC)", fontSize = 11.sp, color = Color.Gray, modifier = Modifier.padding(bottom = 4.dp))
+                Text("Lớp:", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Box {
+                    OutlinedTextField(
+                        value = dialogClass,
+                        onValueChange = {},
+                        readOnly = true,
+                        modifier = Modifier.fillMaxWidth().clickable { classExpanded = true },
+                        trailingIcon = { Icon(Icons.Default.ArrowDropDown, null) },
+                        singleLine = true
+                    )
+                    DropdownMenu(expanded = classExpanded, onDismissRequest = { classExpanded = false }) {
+                        availableClasses.forEach { clazz ->
+                            DropdownMenuItem(
+                                text = { Text(clazz) },
+                                onClick = {
+                                    dialogClass = clazz
+                                    dialogSemester = allSemesters[clazz]?.firstOrNull() ?: "HK1"
+                                    classExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("Học kỳ:", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Box {
+                    OutlinedTextField(
+                        value = dialogSemester,
+                        onValueChange = {},
+                        readOnly = true,
+                        modifier = Modifier.fillMaxWidth().clickable { semExpanded = true },
+                        trailingIcon = { Icon(Icons.Default.ArrowDropDown, null) },
+                        singleLine = true
+                    )
+                    val sems = allSemesters[dialogClass].orEmpty()
+                    DropdownMenu(expanded = semExpanded, onDismissRequest = { semExpanded = false }) {
+                        sems.forEach { sem ->
+                            DropdownMenuItem(
+                                text = { Text(sem) },
+                                onClick = { dialogSemester = sem; semExpanded = false }
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("Session sẽ dùng ngân hàng nhận xét của $dialogClass - $dialogSemester", fontSize = 11.sp, color = Color.Gray)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                showNlpcLoadDialog = false
+                viewModel.autoRandomNlpcFromSession(dialogClass, dialogSemester)
+            }) { Text("Nạp") }
+        },
+        dismissButton = {
+            TextButton(onClick = { showNlpcLoadDialog = false }) { Text("Huỷ") }
+        }
+    )
+}
+
+// === Xem nội dung session ===
+if (showNlpcSessionDialog) {
+    var sessionData by remember { mutableStateOf<NlpcGradeSessionJson?>(null) }
+    var sessionError by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        try {
+            sessionData = viewModel.loadNlpcGradeSession()
+            if (sessionData == null) sessionError = true
+        } catch (e: Exception) {
+            sessionError = true
+        }
     }
 
-    val availableSubjects = viewModel.getAvailableSubjects()
-
-    if (showSetupDialog) {
-        AlertDialog(
-            onDismissRequest = { showSetupDialog = false },
-            title = { Text("Cài đặt bảng", fontWeight = FontWeight.Bold) },
-            text = {
-                Column {
-                    // Subject selector
-                    val currentSubject = config?.subject ?: "Toán"
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                        Text("Môn học: ", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        Spacer(Modifier.width(8.dp))
-                        var expanded by remember { mutableStateOf(false) }
-                        Box {
-                            OutlinedButton(onClick = { expanded = true }) {
-                                Text(currentSubject, fontWeight = FontWeight.Bold)
-                            }
-                            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                                availableSubjects.forEach { subj ->
-                                    DropdownMenuItem(
-                                        text = { Text(subj) },
-                                        onClick = {
-                                            expanded = false
-                                            if (currentSheetName != null) {
-                                                viewModel.updateSheetSubject(currentSheetName, subj)
+    AlertDialog(
+        onDismissRequest = { showNlpcSessionDialog = false },
+        title = { Text("Session xếp loại NLPC", fontWeight = FontWeight.Bold) },
+        text = {
+            when {
+                sessionError -> Text("Không thể đọc session hoặc chưa có session nào.", fontSize = 13.sp)
+                sessionData == null -> Text("Đang tải...", fontSize = 13.sp)
+                else -> {
+                    val data = sessionData!!
+                    Column {
+                        Text("Session: ${data.sessionName}", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("File nguồn: ${data.sourceFileName}", fontSize = 11.sp, color = Color.Gray)
+                        Text("Số học sinh: ${data.students.size}", fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Text("Chi tiết xếp loại từng học sinh:", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(4.dp))
+                        if (data.students.isNotEmpty()) {
+                            Column(modifier = Modifier.heightIn(max = 350.dp).verticalScroll(rememberScrollState())) {
+                                data.students.forEachIndexed { i, student ->
+                                    val subjList = student.grades.entries.toList()
+                                    val tCount = subjList.count { it.value == "T" }
+                                    val dCount = subjList.count { it.value == "Đ" }
+                                    val cCount = subjList.count { it.value == "C" }
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                                        colors = CardDefaults.cardColors(containerColor = Color(0xFFF5F5F5))
+                                    ) {
+                                        Column(modifier = Modifier.padding(6.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text("${i + 1}. ${student.name}", fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                                Text("T:$tCount", fontSize = 10.sp, color = Color(0xFF2E7D32))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Đ:$dCount", fontSize = 10.sp, color = Color(0xFF1565C0))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("C:$cCount", fontSize = 10.sp, color = Color(0xFFC62828))
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("XL:${student.minGrade}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = when(student.minGrade) {
+                                                    "T" -> Color(0xFF2E7D32); "Đ" -> Color(0xFF1565C0); else -> Color(0xFFC62828)
+                                                })
                                             }
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(subjList.joinToString(" | ") { "${it.key}:${it.value}" }, fontSize = 9.sp, color = Color.DarkGray)
                                         }
-                                    )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                    HorizontalDivider()
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { freezeName = !freezeName }.padding(vertical = 8.dp)) {
-                        Checkbox(checked = freezeName, onCheckedChange = { freezeName = it })
-                        Spacer(Modifier.width(8.dp))
-                        Column {
-                            Text("Đóng băng tên", fontWeight = FontWeight.SemiBold)
-                            Text("Cột tên học sinh luôn hiển thị khi cuộn ngang", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                        }
-                    }
-                    HorizontalDivider()
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { freezeHeader = !freezeHeader }.padding(vertical = 8.dp)) {
-                        Checkbox(checked = freezeHeader, onCheckedChange = { freezeHeader = it })
-                        Spacer(Modifier.width(8.dp))
-                        Column {
-                            Text("Đóng băng tiêu đề", fontWeight = FontWeight.SemiBold)
-                            Text("Dòng tiêu đề luôn hiển thị khi cuộn dọc", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                        }
-                    }
-                    HorizontalDivider()
-                    if (freezeName) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
-                            Text("Số cột đóng băng: ", fontWeight = FontWeight.SemiBold)
-                            IconButton(onClick = { if (freezeColCount > 1) freezeColCount-- }) { Text("-", fontWeight = FontWeight.Bold) }
-                            Text("$freezeColCount", fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp))
-                            IconButton(onClick = { if (freezeColCount < 4) freezeColCount++ }) { Text("+", fontWeight = FontWeight.Bold) }
-                        }
-                    }
                 }
-            },
-            confirmButton = { Button(onClick = { showSetupDialog = false }) { Text("Xong") } }
-        )
-    }
-
-    LaunchedEffect(uiState) {
-        if (uiState is ExcelUiState.Success) {
-            snackbarHostState.showSnackbar((uiState as ExcelUiState.Success).message)
-        } else if (uiState is ExcelUiState.Error) {
-            snackbarHostState.showSnackbar((uiState as ExcelUiState.Error).message)
+        },
+        confirmButton = {
+            TextButton(onClick = { showNlpcSessionDialog = false }) { Text("Đóng") }
         }
-    }
+    )
+}
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = { Text("XEM-SỬA", fontWeight = FontWeight.Bold) },
+            CenterAlignedTopAppBar(
+                title = { 
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(currentSheetName ?: "Xem trước", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        if (selectedFileName != null) {
+                            Text(selectedFileName!!, fontSize = 11.sp, fontWeight = FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    IconButton(onClick = { showBackDialog = true }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
                     }
                 },
                 actions = {
                     IconButton(onClick = { showSetupDialog = true }) {
-                        Icon(Icons.Default.Settings, contentDescription = "Cài đặt")
+                        Icon(Icons.Default.Settings, null)
                     }
-                    IconButton(onClick = { viewModel.saveSession() }) {
-                        Icon(Icons.Default.Save, contentDescription = "Lưu phiên")
-                    }
-                    IconButton(onClick = {
-                        viewModel.deleteSession()
-                        onBack()
+                    IconButton(onClick = { 
+                        val name = selectedFileName?.substringBeforeLast(".") ?: "KetQua"
+                        saveAsLauncher.launch("${name}_NX.xlsx")
                     }) {
-                        Icon(Icons.Default.Delete, contentDescription = "Xoá phiên")
+                        Icon(Icons.Default.Save, null)
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
+                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
                     containerColor = Color(0xFF388E3C),
                     titleContentColor = Color.White,
                     navigationIconContentColor = Color.White,
@@ -321,519 +580,206 @@ fun PreviewScreen(
                 )
             )
         },
-        bottomBar = {
-            if (activeCell == null) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.White)
-                        .padding(16.dp)
-                        .navigationBarsPadding()
-                ) {
-                    val hasGradeCount = filteredRows.count { it.grade.isNotEmpty() }
-                    val hasNoGradeCount = filteredRows.size - hasGradeCount
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "$hasGradeCount / ${filteredRows.size} HS có điểm",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                            color = if (hasNoGradeCount > 0) MaterialTheme.colorScheme.error else Color.DarkGray,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                val extension = if (selectedFileName?.lowercase()?.endsWith(".xls") == true) ".xls" else ".xlsx"
-                                val baseName = selectedFileName?.substringBeforeLast(".") ?: "KetQua"
-                                saveAsLauncher.launch("${baseName}_DaNX$extension")
-                            },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C)),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text("XUẤT FILE", fontSize = 11.sp)
-                        }
-                    }
-                }
-            }
-        }
+        snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .padding(innerPadding)
-                .fillMaxSize()
-                .navigationBarsPadding()
-        ) {
-            if (sheetNames.isNotEmpty()) {
+        Column(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
+            // Tab sheet
+            if (sheetNames.size > 1) {
                 ScrollableTabRow(
                     selectedTabIndex = selectedTabIndex,
-                    edgePadding = 16.dp,
-                    containerColor = Color(0xFFE8F5E9),
+                    edgePadding = 8.dp,
+                    containerColor = Color(0xFFF5F5F5),
                     contentColor = Color(0xFF388E3C),
                     divider = {}
                 ) {
                     sheetNames.forEachIndexed { index, name ->
-                        val count = tableRows.count { it.sheetName == name }
                         Tab(
                             selected = selectedTabIndex == index,
                             onClick = { selectedTabIndex = index },
-                            text = {
-                                Text(
-                                    text = "$name ($count)",
-                                    fontWeight = if (selectedTabIndex == index) FontWeight.Bold else FontWeight.Normal,
-                                    fontSize = 13.sp
-                                )
-                            }
+                            text = { Text(name, fontSize = 12.sp) }
                         )
                     }
                 }
             }
 
-            // --- Table header ---
-            TableHeader(
-                columns = columns,
-                frozenColumns = frozenColumns,
-                scrollColumns = scrollColumns,
-                freezeName = freezeName,
-                columnWidths = columnWidths,
-                horizontalScrollState = horizontalScrollState
-            )
-
-            // --- Table body ---
-            LazyColumn(
-                state = lazyListState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 400.dp)
+            // Controls
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(8.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                elevation = CardDefaults.cardElevation(2.dp)
             ) {
-                itemsIndexed(
-                    items = filteredRows,
-                    key = { index, row -> "${row.sheetName}_${row.rowIndex}_$index" }
-                ) { index, row ->
-                    val bgColor = if (index % 2 == 0) Color.White else Color(0xFFF5F5F5)
-                    val hasBottomBorder = index < filteredRows.lastIndex
-
-                    if (freezeName) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(bgColor)
-                                .then(if (hasBottomBorder) Modifier.border(0.5.dp, Color(0xFFE0E0E0)) else Modifier),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            frozenColumns.forEach { col ->
-                                val cellValue = row.rawCells.getOrElse(col.index) { "" }
-                                val cellWidth = columnWidths[col.index] ?: 100.dp
-                                val isActive = activeCell?.let { it.rowIndex == row.rowIndex && it.sheetName == row.sheetName && it.colIndex == col.index } ?: false
-                                EditableCell(
-                                    value = cellValue,
-                                    onTap = { onCellTap(row, col) },
-                                    isActive = isActive,
-                                    modifier = Modifier.width(cellWidth),
-                                    fontWeight = FontWeight.Bold,
-                                    textColor = Color(0xFF3D2B6E)
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.horizontalScroll(horizontalScrollState),
-                                verticalAlignment = Alignment.CenterVertically
+                Column(modifier = Modifier.padding(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (hasNlpcGradeCols) {
+                            Button(
+                                onClick = {
+                                    nlpcSaveSessionName = viewModel.selectedFileName.value?.substringBeforeLast(".") ?: "NLPC"
+                                    showNlpcSaveDialog = true
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE91E63)),
+                                shape = RoundedCornerShape(8.dp)
                             ) {
-                                scrollColumns.forEach { col ->
-                                    val cellValue = row.rawCells.getOrElse(col.index) { "" }
-                                    val cellWidth = columnWidths[col.index] ?: 100.dp
-                                    val isActive = activeCell?.let { it.rowIndex == row.rowIndex && it.sheetName == row.sheetName && it.colIndex == col.index } ?: false
-                                    EditableCell(
-                                        value = cellValue,
-                                        onTap = { onCellTap(row, col) },
-                                        isActive = isActive,
-                                        modifier = Modifier.width(cellWidth),
-                                        fontWeight = FontWeight.Normal,
-                                        textColor = Color(0xFF555555)
-                                    )
-                        } // close scrollColumns.forEach
-                    } // close inner Row (scroll)
-                } // close outer Row (frozen)
-            } else { // freezeName = false
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(bgColor)
-                        .horizontalScroll(horizontalScrollState)
-                        .then(if (hasBottomBorder) Modifier.border(0.5.dp, Color(0xFFE0E0E0)) else Modifier),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    columns.forEach { col ->
-                        val cellValue = row.rawCells.getOrElse(col.index) { "" }
-                        val cellWidth = columnWidths[col.index] ?: 100.dp
-                        val isActive = activeCell?.let { it.rowIndex == row.rowIndex && it.sheetName == row.sheetName && it.colIndex == col.index } ?: false
-                        EditableCell(
-                            value = cellValue,
-                            onTap = { onCellTap(row, col) },
-                            isActive = isActive,
-                            modifier = Modifier.width(cellWidth),
-                            fontWeight = FontWeight.Normal,
-                            textColor = Color(0xFF555555)
-                        )
-                    }
-                }
-            } // close if (freezeName)
-        } // close itemsIndexed
-    } // close LazyColumn
-} // close Column (content)
-} // close Scaffold content lambda
-
-val commentLibraries by viewModel.commentLibraries.collectAsState()
-val activeRemarks by viewModel.activeRemarks.collectAsState()
-
-fun advanceToNextRow(cell: ActiveCellState) {
-    val currentPos = filteredRows.indexOfFirst { it.rowIndex == cell.rowIndex && it.sheetName == cell.sheetName }
-    val nextPos = currentPos + 1
-    if (nextPos < filteredRows.size) {
-        val nextRow = filteredRows[nextPos]
-        activeCell = ActiveCellState(
-            rowIndex = nextRow.rowIndex,
-            sheetName = nextRow.sheetName,
-            colIndex = cell.colIndex,
-            currentValue = nextRow.rawCells.getOrElse(cell.colIndex) { "" },
-            inputType = cell.inputType,
-            studentName = nextRow.studentName
-        )
-    } else {
-        activeCell = null
-        selectedKeyboardType = null
-    }
-}
-
-// === Tier 1: Picker + Jump + Bulk ===
-if (activeCell != null && selectedKeyboardType == null && !showRemarkSheet) {
-    val cell = activeCell!!
-    val colLabel = columns.find { it.index == cell.colIndex }?.let { "${it.text}" } ?: "Cột ${cell.colIndex}"
-    val headerCol = columns.find { it.index == cell.colIndex }
-    val suggested = if (headerCol != null) detectInputType(headerCol, config) else cell.inputType
-    ModalBottomSheet(
-        onDismissRequest = { activeCell = null; selectedKeyboardType = null },
-        containerColor = Color.White
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text("Chọn bàn phím nhập liệu", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFF388E3C))
-
-            KeyboardPickerGrid(
-                suggested = suggested,
-                onSelect = { 
-                    if (it == CellInputType.REMARK) {
-                        isNlpcRemark = false
-                        showRemarkSheet = true
-                        selectedKeyboardType = null
-                    } else if (it == CellInputType.REMARK_NLPC) {
-                        isNlpcRemark = true
-                        showRemarkSheet = true
-                        selectedKeyboardType = null
-                    } else {
-                        selectedKeyboardType = it
-                    }
-                }
-            )
-        }
-    }
-}
-
-// === Tier 2: Keyboard ===
-if (activeCell != null && selectedKeyboardType != null) {
-    val cell = activeCell!!
-    val colLabel = columns.find { it.index == cell.colIndex }?.let { "${it.text}" } ?: "Cột ${cell.colIndex}"
-    ModalBottomSheet(
-        onDismissRequest = {
-            activeCell = null
-            selectedKeyboardType = null
-            pendingRemarkAfterGrade = null
-        },
-        containerColor = Color.White
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-        ) {
-            TextButton(onClick = {
-                if (pendingRemarkAfterGrade != null) {
-                    pendingRemarkAfterGrade = null
-                    activeCell = null
-                    selectedKeyboardType = null
-                } else {
-                    selectedKeyboardType = null
-                }
-            }) {
-                Text("← Đổi bàn phím", color = Color(0xFF388E3C), fontWeight = FontWeight.SemiBold)
-            }
-
-            if (selectedKeyboardType != CellInputType.SCORE) {
-                Text(
-                    "${cell.studentName.ifEmpty { "HS" }} — $colLabel",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    color = Color(0xFF388E3C)
-                )
-            }
-
-            when (selectedKeyboardType) {
-                CellInputType.SCORE -> ScoreKeyboard(
-                    current = cell.currentValue,
-                    info = "${cell.studentName.ifEmpty { "HS" }} — $colLabel",
-                    studentNames = studentNames,
-                    onJump = { name ->
-                        val idx = filteredRows.indexOfFirst { it.studentName == name }
-                        if (idx >= 0) {
-                            val newRow = filteredRows[idx]
-                            activeCell = ActiveCellState(
-                                rowIndex = newRow.rowIndex, sheetName = newRow.sheetName,
-                                colIndex = cell.colIndex,
-                                currentValue = newRow.rawCells.getOrElse(cell.colIndex) { "" },
-                                inputType = cell.inputType, studentName = newRow.studentName
-                            )
+                                Icon(Icons.Default.Save, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("LƯU XẾP LOẠI", fontSize = 10.sp)
+                            }
                         }
-                    },
-                    onValue = { v ->
-                        viewModel.updateRowCellValue(cell.rowIndex, cell.sheetName, cell.colIndex, v)
-                        advanceToNextRow(cell)
                     }
-                )
-                CellInputType.GRADE -> {
-                    if (pendingRemarkAfterGrade != null) {
-                        Text(
-                            "Chọn xếp loại trước khi nhập nhận xét",
-                            color = Color(0xFFE65100),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                        )
+
+                    if (hasRemarkNlpcCols && nlpcGradeSessionAvailable) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showNlpcSessionDialog = true },
+                                modifier = Modifier.weight(0.3f),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF1565C0)),
+                                border = BorderStroke(1.dp, Color(0xFF1565C0)),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(Icons.Default.Info, null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(2.dp))
+                                Text("XEM", fontSize = 9.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.deleteNlpcGradeSession() },
+                                modifier = Modifier.weight(0.3f),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFC62828)),
+                                border = BorderStroke(1.dp, Color(0xFFC62828)),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(Icons.Default.Delete, null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(2.dp))
+                                Text("XOÁ", fontSize = 9.sp)
+                            }
+                            Button(
+                                onClick = { showNlpcLoadDialog = true },
+                                modifier = Modifier.weight(0.4f),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7B1FA2)),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("NẠP", fontSize = 11.sp)
+                            }
+                        }
                     }
-                    GradeKeyboard(
-                        studentNames = studentNames,
-                        onJump = { name ->
-                            val idx = filteredRows.indexOfFirst { it.studentName == name }
-                            if (idx >= 0) {
-                                val newRow = filteredRows[idx]
-                                activeCell = ActiveCellState(
-                                    rowIndex = newRow.rowIndex, sheetName = newRow.sheetName,
-                                    colIndex = cell.colIndex,
-                                    currentValue = newRow.rawCells.getOrElse(cell.colIndex) { "" },
-                                    inputType = cell.inputType, studentName = newRow.studentName
-                                )
-                            }
-                        },
-                        onValue = { v ->
-                            viewModel.updateRowCellValue(cell.rowIndex, cell.sheetName, cell.colIndex, v)
-                            if (pendingRemarkAfterGrade != null) {
-                                val targetType = pendingRemarkAfterGrade!!
-                                val sheetConfig = currentSheetName?.let { sheetMapping[it] }
-                                val remarkColIdx = sheetConfig?.remarkColumnIndex
-                                if (remarkColIdx != null && remarkColIdx >= 0 && v.isNotBlank()) {
-                                    val bank = if (targetType == CellInputType.NLPC) {
-                                        activeRemarks["NLPC"]?.get(v)
-                                    } else {
-                                        sheetConfig?.subject?.let { activeRemarks[it]?.get(v) }
-                                    }
-                                    if (!bank.isNullOrBlank()) {
-                                        val options = bank.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-                                        if (options.isNotEmpty()) {
-                                            viewModel.updateRowCellValue(cell.rowIndex, cell.sheetName, remarkColIdx, options.random())
-                                        }
-                                    }
-                                }
-                                pendingRemarkAfterGrade = null
-                                activeCell = null
-                                selectedKeyboardType = null
-                            } else {
-                                advanceToNextRow(cell)
-                            }
-                        },
-                        onFillColumn = { viewModel.fillColumn(cell.sheetName, cell.colIndex, CellInputType.GRADE, "H") },
-                        onPasteColumn = {
-                            val clip = clipboardManager.getText()?.text ?: ""
-                            if (clip.isNotBlank()) viewModel.pasteColumn(cell.sheetName, cell.colIndex, clip)
-                        },
-                        onCopyColumn = {
-                            val allCols = columns.filter { it.index != cell.colIndex && it.index >= 0 }
-                            copyTargetIndices = allCols.map { it.index }.toSet()
-                            showCopyDialog = true
-                        },
-                        onClearColumn = { viewModel.clearColumn(cell.sheetName, cell.colIndex) },
-                        onRandomizeColumn = { viewModel.randomizeColumn(cell.sheetName, cell.colIndex) }
+                }
+            }
+
+            // Table
+            Box(modifier = Modifier.weight(1f)) {
+                Column {
+                    TableHeader(
+                        columns = columns,
+                        frozenColumns = frozenColumns,
+                        scrollColumns = scrollColumns,
+                        freezeName = freezeName,
+                        columnWidths = columnWidths,
+                        horizontalScrollState = horizontalScrollState
                     )
-                }
-                CellInputType.REMARK -> {
-                    // Trống vì đã mở trực tiếp showRemarkSheet
-                }
-                CellInputType.REMARK_NLPC -> {
-                    // Trống vì đã mở trực tiếp showRemarkSheet
-                }
-                CellInputType.NLPC -> NLPCKeyboard(
-                    studentNames = studentNames,
-                    onJump = { name ->
-                        val idx = filteredRows.indexOfFirst { it.studentName == name }
-                        if (idx >= 0) {
-                            val newRow = filteredRows[idx]
-                            activeCell = ActiveCellState(
-                                rowIndex = newRow.rowIndex, sheetName = newRow.sheetName,
-                                colIndex = cell.colIndex,
-                                currentValue = newRow.rawCells.getOrElse(cell.colIndex) { "" },
-                                inputType = cell.inputType, studentName = newRow.studentName
+                    
+                    LazyColumn(
+                        state = lazyListState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 350.dp)
+                    ) {
+                        itemsIndexed(filteredRows) { _, row ->
+                            StudentRowView(
+                                row = row,
+                                columns = columns,
+                                frozenColumns = frozenColumns,
+                                scrollColumns = scrollColumns,
+                                freezeName = freezeName,
+                                columnWidths = columnWidths,
+                                horizontalScrollState = horizontalScrollState,
+                                activeCell = activeCell,
+                                onCellTap = ::onCellTap
                             )
                         }
-                    },
-                    onValue = { v ->
-                        viewModel.updateRowCellValue(cell.rowIndex, cell.sheetName, cell.colIndex, v)
-                        advanceToNextRow(cell)
-                    },
-                    onFillColumn = { viewModel.fillColumn(cell.sheetName, cell.colIndex, CellInputType.NLPC, "Đ") },
-                    onPasteColumn = {
-                        val clip = clipboardManager.getText()?.text ?: ""
-                        if (clip.isNotBlank()) viewModel.pasteColumn(cell.sheetName, cell.colIndex, clip)
-                    },
-                    onCopyColumn = {
-                        val allCols = columns.filter { it.index != cell.colIndex && it.index >= 0 }
-                        copyTargetIndices = allCols.map { it.index }.toSet()
-                        showCopyDialog = true
-                    },
-                    onClearColumn = { viewModel.clearColumn(cell.sheetName, cell.colIndex) },
-                    onRandomizeColumn = { viewModel.randomizeColumn(cell.sheetName, cell.colIndex) }
-                )
-                CellInputType.TEXT -> TextKeyboard(
-                    current = cell.currentValue,
-                    studentNames = studentNames,
-                    onJump = { name ->
-                        val idx = filteredRows.indexOfFirst { it.studentName == name }
-                        if (idx >= 0) {
-                            val newRow = filteredRows[idx]
-                            activeCell = ActiveCellState(
-                                rowIndex = newRow.rowIndex, sheetName = newRow.sheetName,
-                                colIndex = cell.colIndex,
-                                currentValue = newRow.rawCells.getOrElse(cell.colIndex) { "" },
-                                inputType = cell.inputType, studentName = newRow.studentName
-                            )
-                        }
-                    },
-                    onValue = { v ->
-                        viewModel.updateRowCellValue(cell.rowIndex, cell.sheetName, cell.colIndex, v)
-                        advanceToNextRow(cell)
-                    }
-                )
-                else -> {}
-            }
-        }
-    }
-}
-
-// === Remark third-level sheet ===
-if (showRemarkSheet && activeCell != null) {
-    val cell = activeCell!!
-    val currentRow = filteredRows.find { it.rowIndex == cell.rowIndex && it.sheetName == cell.sheetName }
-
-    ModalBottomSheet(
-        onDismissRequest = { showRemarkSheet = false; activeCell = null; selectedKeyboardType = null },
-        containerColor = Color.White
-    ) {
-        RemarkKeyboard(
-            current       = cell.currentValue,
-            grade         = currentRow?.grade ?: "",
-            config        = config,
-            activeRemarks = activeRemarks,
-            category      = config?.subject ?: currentSheetName ?: "Chung",
-            commentLibraries = commentLibraries,
-            studentNames  = studentNames,
-            onJump = { name ->
-                val idx = filteredRows.indexOfFirst { it.studentName == name }
-                if (idx >= 0) {
-                    val newRow = filteredRows[idx]
-                    activeCell = ActiveCellState(
-                        rowIndex = newRow.rowIndex, sheetName = newRow.sheetName,
-                        colIndex = cell.colIndex,
-                        currentValue = newRow.rawCells.getOrElse(cell.colIndex) { "" },
-                        inputType = cell.inputType, studentName = newRow.studentName
-                    )
-                }
-            },
-            onValue = { v ->
-                viewModel.updateRowCellValue(cell.rowIndex, cell.sheetName, cell.colIndex, v)
-                showRemarkSheet = false
-                advanceToNextRow(cell)
-            },
-            onFillColumn = { viewModel.fillColumn(cell.sheetName, cell.colIndex, cell.inputType) },
-            onPasteColumn = {
-                val clip = clipboardManager.getText()?.text ?: ""
-                if (clip.isNotBlank()) viewModel.pasteColumn(cell.sheetName, cell.colIndex, clip)
-            },
-            onCopyColumn = {
-                val allCols = columns.filter { it.index != cell.colIndex && it.index >= 0 }
-                copyTargetIndices = allCols.map { it.index }.toSet()
-                showCopyDialog = true
-            },
-            onClearColumn = { viewModel.clearColumn(cell.sheetName, cell.colIndex) },
-            onRandomizeColumn = { viewModel.randomizeColumn(cell.sheetName, cell.colIndex) },
-            nlpcOnly      = isNlpcRemark
-        )
-    }
-}
-
-// === Copy column dialog ===
-if (showCopyDialog && activeCell != null) {
-    val cell = activeCell!!
-    val allCols = columns.filter { it.index != cell.colIndex && it.index >= 0 }
-    AlertDialog(
-        onDismissRequest = { showCopyDialog = false },
-        title = { Text("Sao chép cột", fontWeight = FontWeight.Bold) },
-        text = {
-            Column {
-                Text("Nguồn: ${columns.find { it.index == cell.colIndex }?.let { "${it.text}" } ?: "Cột ${cell.colIndex}"}", fontSize = 13.sp)
-                Text("Chọn cột đích:", fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
-                allCols.forEach { col ->
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable {
-                        copyTargetIndices = if (col.index in copyTargetIndices) copyTargetIndices - col.index
-                        else copyTargetIndices + col.index
-                    }.padding(vertical = 4.dp)) {
-                        Checkbox(
-                            checked = col.index in copyTargetIndices,
-                            onCheckedChange = { checked ->
-                                copyTargetIndices = if (checked) copyTargetIndices + col.index
-                                else copyTargetIndices - col.index
-                            }
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("${col.text}", fontSize = 12.sp)
                     }
                 }
             }
-        },
-        confirmButton = {
-            Button(onClick = {
-                if (copyTargetIndices.isNotEmpty()) {
-                    viewModel.copyColumnTo(cell.sheetName, cell.colIndex, copyTargetIndices.toList())
-                }
-                showCopyDialog = false
-            }) { Text("Thực hiện") }
-        },
-        dismissButton = {
-            TextButton(onClick = { showCopyDialog = false }) { Text("Huỷ") }
         }
-    )
-}
-
+    }
 } // close PreviewScreen
 
+
+@Composable
+private fun StudentRowView(
+    row: StudentRow,
+    columns: List<ColumnHeader>,
+    frozenColumns: List<ColumnHeader>,
+    scrollColumns: List<ColumnHeader>,
+    freezeName: Boolean,
+    columnWidths: Map<Int, Dp>,
+    horizontalScrollState: androidx.compose.foundation.ScrollState,
+    activeCell: ActiveCellState?,
+    onCellTap: (StudentRow, ColumnHeader) -> Unit
+) {
+    if (freezeName && frozenColumns.isNotEmpty()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(width = 0.5.dp, color = Color.LightGray.copy(alpha = 0.5f)),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            frozenColumns.forEach { col ->
+                val value = row.rawCells.getOrElse(col.index) { "" }
+                EditableCell(
+                    value = value,
+                    onTap = { onCellTap(row, col) },
+                    modifier = Modifier.width(columnWidths[col.index] ?: 80.dp),
+                    fontWeight = FontWeight.Normal,
+                    textColor = Color.Black,
+                    isActive = activeCell?.rowIndex == row.rowIndex && activeCell?.colIndex == col.index
+                )
+            }
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(horizontalScrollState),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                scrollColumns.forEach { col ->
+                    val value = row.rawCells.getOrElse(col.index) { "" }
+                    EditableCell(
+                        value = value,
+                        onTap = { onCellTap(row, col) },
+                        modifier = Modifier.width(columnWidths[col.index] ?: 80.dp),
+                        fontWeight = FontWeight.Normal,
+                        textColor = Color.Black,
+                        isActive = activeCell?.rowIndex == row.rowIndex && activeCell?.colIndex == col.index
+                    )
+                }
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(width = 0.5.dp, color = Color.LightGray.copy(alpha = 0.5f))
+                .horizontalScroll(horizontalScrollState),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            columns.forEach { col ->
+                val value = row.rawCells.getOrElse(col.index) { "" }
+                EditableCell(
+                    value = value,
+                    onTap = { onCellTap(row, col) },
+                    modifier = Modifier.width(columnWidths[col.index] ?: 80.dp),
+                    fontWeight = FontWeight.Normal,
+                    textColor = Color.Black,
+                    isActive = activeCell?.rowIndex == row.rowIndex && activeCell?.colIndex == col.index
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun TableHeader(

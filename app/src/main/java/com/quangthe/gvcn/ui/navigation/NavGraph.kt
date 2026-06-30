@@ -4,6 +4,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -35,14 +38,17 @@ fun AppNavGraph(
         }
         composable(Screen.Preview.route) {
             val tableRows by viewModel.tableRows.collectAsState()
+            var isRestoring by remember { mutableStateOf(false) }
 
             LaunchedEffect(Unit) {
                 if (tableRows.isEmpty()) {
+                    isRestoring = true
                     viewModel.loadSession()
+                    isRestoring = false
                 }
             }
 
-            if (tableRows.isEmpty()) return@composable
+            if (isRestoring || tableRows.isEmpty()) return@composable
 
             PreviewScreen(
                 viewModel = viewModel,

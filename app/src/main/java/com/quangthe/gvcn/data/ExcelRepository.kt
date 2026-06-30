@@ -27,13 +27,6 @@ class ExcelRepository(context: Context) {
         studentRows: List<StudentRow>
     ) = writer.saveExcelWithRemarks(inputUri, outputUri, sheetConfigs, studentRows)
 
-    suspend fun saveToDownloads(
-        inputUri: Uri,
-        fileName: String,
-        sheetConfigs: Map<String, SheetConfig>,
-        studentRows: List<StudentRow>
-    ) = writer.saveToDownloads(inputUri, fileName, sheetConfigs, studentRows)
-
     suspend fun processExcelFile(
         inputUri: Uri,
         outputUri: Uri,
@@ -42,17 +35,21 @@ class ExcelRepository(context: Context) {
         teacherName: String = ""
     ) = writer.processExcelFile(inputUri, outputUri, sheetConfigs, activeRemarks, teacherName)
 
-    suspend fun saveLibraryLocally(name: String, json: String) = storage.saveLibraryLocally(name, json)
-    suspend fun saveCurrentState(json: String) = storage.saveCurrentState(json)
-    suspend fun loadLastUsedLibrary(): String? = storage.loadLastUsedLibrary()
-    suspend fun loadLibraryLocally(name: String): String? = storage.loadLibraryLocally(name)
+    suspend fun saveLibraryLocally(name: String, library: RemarksLibraryJson) = storage.saveLibraryLocally(name, library)
+    suspend fun saveCurrentState(library: RemarksLibraryJson) = storage.saveCurrentState(library)
+    suspend fun loadLastUsedLibrary(): RemarksLibraryJson? = storage.loadLastUsedLibrary()
+    suspend fun loadLibraryLocally(name: String): RemarksLibraryJson? = storage.loadLibraryLocally(name)
     suspend fun getSavedLibraryNames(): List<String> = storage.getSavedLibraryNames()
     suspend fun deleteLibraryLocally(name: String) = storage.deleteLibraryLocally(name)
 
     fun getSampleBank() = sampleBank.getSampleBank()
 
-    suspend fun saveSession(json: String) = storage.saveSession(json)
-    suspend fun loadSession(): String? = storage.loadSession()
-    suspend fun deleteSession() = storage.deleteSession()
+    suspend fun loadSession(): SessionJson? = storage.loadSession()
     fun hasSession(): Boolean = storage.hasSession()
+    suspend fun saveSession(session: SessionJson) = storage.saveSession(session)
+
+    suspend fun saveNlpcGrades(session: NlpcGradeSessionJson) = storage.saveNlpcGrades(session)
+    suspend fun loadNlpcGrades(): NlpcGradeSessionJson? = storage.loadNlpcGrades()
+    fun hasNlpcGrades(): Boolean = storage.hasNlpcGrades()
+    suspend fun deleteNlpcGrades() = storage.deleteNlpcGrades()
 }
